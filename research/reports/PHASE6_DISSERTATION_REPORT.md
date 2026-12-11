@@ -61,6 +61,6 @@
 
 ## 5. Honest Limitations & Future Work
 
-1. **No India (`IN`) Transaction Dataset Yet:** Regional generalization (`RQ1`) requires an audited, consented India transaction dataset before claiming `IN` ML accuracy.
+1. **No India (`IN`) Daily Personal Transaction Ledger Yet:** Regional generalization (`RQ1`) requires an audited, consented India daily-ledger dataset before claiming `IN` ML accuracy. However, four Indian-context sources in [`data/manifests/sources.csv`](../../data/manifests/sources.csv) (`phonepe_pulse_india` and `india_upi_ecosystem_hf` under `CDLA-Permissive-2.0`, `mospi_hces_esankhyiki` `HCES 2023–24`, and `indian_upi_student_survey` `n=3,000` on UPI mental accounting) provide verified `context_only` justification for S.E.W.A. Finance's `INR` currency handling, Indian UPI/bill-pay category taxonomy, and deterministic daily spending-cap design. Meanwhile, `zenodo_digital_payments_17092322` was **rejected** by the data audit gate after raw inspection caught unmasked PII (`phone_number`, emails, names), demonstrating active privacy governance.
 2. **Offline Replay ≠ Behavioral Savings:** Constraint feasibility in simulation does not prove real-world user savings improvement; a supervisor-approved human pilot is required for behavioral outcomes.
-3. **No Live Firebase Emulator Run Yet:** `firestore.rules` is ready for `firebase emulators:start` once `firebase.json` is added.
+3. **Live Deployment:** Frontend is live on Firebase Hosting (`https://sewa-finance.web.app`) and backend API on Render (`https://sewa-finance.onrender.com`).
