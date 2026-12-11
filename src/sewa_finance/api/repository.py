@@ -122,11 +122,11 @@ class FirestoreSewaRepository:
         if client is not None:
             self._db = client
         else:  # pragma: no cover - requires live GCP/Firebase credentials
-            import firebase_admin  # type: ignore[import-untyped]
             from firebase_admin import firestore  # type: ignore[import-untyped]
 
-            if not firebase_admin._apps:
-                firebase_admin.initialize_app()
+            from sewa_finance.api.firebase_init import ensure_firebase_app
+
+            ensure_firebase_app()
             self._db = firestore.client()
 
     def _user_doc(self, uid: str) -> Any:

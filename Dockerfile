@@ -4,7 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     SEWA_ENV=development \
-    SEWA_AUTH_MODE=dev
+    SEWA_AUTH_MODE=dev \
+    PORT=7860
 
 WORKDIR /app
 
@@ -15,13 +16,13 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY configs ./configs
 
-RUN pip install --no-cache-dir ".[api,ml]"
+RUN pip install --no-cache-dir ".[api,ml,firebase]"
 
 USER sewa
 
-EXPOSE 8080
+EXPOSE 7860
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v1/health', timeout=3)"
+    CMD python -c "import os, urllib.request; p=os.environ.get('PORT','7860'); urllib.request.urlopen(f'http://127.0.0.1:{p}/v1/health', timeout=3)"
 
-CMD ["uvicorn", "sewa_finance.api.fastapi_app:get_asgi_app", "--factory", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["sh", "-c", "uvicorn sewa_finance.api.fastapi_app:get_asgi_app --factory --host 0.0.0.0 --port ${PORT:-7860}"]

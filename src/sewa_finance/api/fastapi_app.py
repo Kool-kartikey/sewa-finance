@@ -3,6 +3,7 @@
 import os
 from typing import Any, Optional
 
+from sewa_finance.api.firebase_init import ensure_firebase_app
 from sewa_finance.api.repository import FirestoreSewaRepository, InMemorySewaRepository, SewaRepository
 from sewa_finance.api.service import AuthError, SewaApiService, TokenVerifier
 
@@ -31,11 +32,9 @@ class FirebaseTokenVerifier:
     """Firebase ID token verifier using firebase_admin (optional dependency)."""
 
     def __init__(self) -> None:
-        import firebase_admin  # type: ignore[import-untyped]
         from firebase_admin import auth as fb_auth  # type: ignore[import-untyped]
 
-        if not firebase_admin._apps:
-            firebase_admin.initialize_app()
+        ensure_firebase_app()
         self._fb_auth = fb_auth
 
     def verify_token(self, token: str) -> str:

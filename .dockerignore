@@ -7,4 +7,5 @@ data/raw
 research/
 tests/
 .env
+sewa-service-account.json
 *.log

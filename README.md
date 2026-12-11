@@ -1,3 +1,12 @@
+---
+title: SEWA Finance API
+emoji: 💰
+colorFrom: green
+colorTo: blue
+sdk: docker
+app_port: 7860
+---
+
 # S.E.W.A. Finance
 
 Adaptive personal finance planning engine (India-first, globally extensible) designed as:
