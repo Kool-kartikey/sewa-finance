@@ -1,0 +1,325 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — S.E.W.A. Finance
+// ===============================================================
+//
+// Collection: /users/{uid}
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal {uid})
+//   - country: string (required, length 2..3)
+//   - currency: string (required, length 3)
+//   - timezone: string (required, length 1..64)
+//   - locale: string (optional, length 1..16)
+//   - region_support_status: string (optional, enum: ['baseline_only', 'unsupported_ml', 'validated'])
+//   - created_at: timestamp (optional, immutable if set)
+//   - updated_at: timestamp (optional)
+//
+// Collection: /users/{uid}/budget_periods/{periodId}
+// Document ID: {periodId}
+// Fields:
+//   - uid: string (required, immutable, must equal {uid})
+//   - initial_declared_income_minor: int (required, > 0)
+//   - opening_allocated_minor: int (required, >= 0)
+//   - emergency_reserve_minor: int (required, >= 0)
+//   - state_version: int (required, >= 1)
+//   - currency: string (required, length 3)
+//   - period_start: string (length <= 32) or timestamp (optional)
+//   - period_end: string (length <= 32) or timestamp (optional)
+//   - savings_rate: number (0..1) or string (length <= 16) (optional)
+//   - future_variable_essentials_minor: int (>= 0) or null (optional)
+//   - created_at: timestamp (optional)
+//   - updated_at: timestamp (optional)
+//
+// Collection: /users/{uid}/transactions/{txId}
+// Document ID: {txId}
+// Fields:
+//   - uid: string (required, immutable, must equal {uid})
+//   - amount_minor: int (required, >= 0)
+//   - tx_type: string (required, enum: ['income', 'expense', 'transfer', 'refund'])
+//   - status: string (required, enum: ['settled', 'pending', 'reversed'])
+//   - essential_flag: bool (required)
+//   - currency: string (required, length 3)
+//   - description: string (required, length 0..500)
+//   - transaction_id: string (optional, length 1..128)
+//   - effective_at: timestamp or string (length <= 64) (optional)
+//   - recorded_at: timestamp or string (length <= 64) (optional)
+//   - category_id: string (optional, length <= 64)
+//   - linked_ref_id: string (length <= 128) or null (optional)
+//   - idempotency_key: string (length <= 128) or null (optional)
+//   - created_at: timestamp (optional)
+//   - updated_at: timestamp (optional)
+//
+// Collection: /users/{uid}/obligations/{obId}
+// Document ID: {obId}
+// Fields:
+//   - uid: string (required, immutable, must equal {uid})
+//   - amount_minor: int (required, >= 0)
+//   - status: string (required, enum: ['pending', 'paid', 'cancelled'])
+//   - currency: string (required, length 3)
+//   - description: string (required, length 0..500)
+//   - obligation_id: string (optional, length 1..128)
+//   - due_date: string (length <= 32) or timestamp (optional)
+//   - linked_transaction_id: string (length <= 128) or null (optional)
+//   - created_at: timestamp (optional)
+//   - updated_at: timestamp (optional)
+//
+// Collection: /users/{uid}/consents/{consentId}
+// Document ID: {consentId}
+// Fields:
+//   - uid: string (required, immutable, must equal {uid})
+//   - research_sharing_granted: bool (required)
+//   - consent_version: string (required, length 1..32)
+//   - created_at: timestamp or string (length <= 64) (optional)
+//   - updated_at: timestamp or string (length <= 64) (optional)
+//
+// Collection: /users/{uid}/recommendations/{recId}
+//   - Owner read-only; written exclusively by trusted backend Admin SDK.
+//
+// Collection: /users/{uid}/audit_logs/{logId}
+//   - Owner read-only; written exclusively by trusted backend Admin SDK.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        isValidString(request.resource.data[field], minLen, maxLen);
+    }
+
+    function isValidNullableString(field, maxLen) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        (request.resource.data[field] is string && request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalTimestamp(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] is timestamp;
+    }
+
+    function isValidOptionalDateOrTimestamp(field, maxLen) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] is timestamp ||
+        isValidString(request.resource.data[field], 1, maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (Applied on both create and update)
+    // ===============================================================
+
+    function isValidUserProfile(uid) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'uid', 'country', 'locale', 'currency', 'timezone',
+          'region_support_status', 'created_at', 'updated_at'
+        ]) &&
+        hasRequiredFields(['uid', 'country', 'currency', 'timezone']) &&
+        data.uid is string && data.uid == uid &&
+        isValidString(data.country, 2, 3) &&
+        isValidString(data.currency, 3, 3) &&
+        isValidString(data.timezone, 1, 64) &&
+        isValidOptionalString('locale', 1, 16) &&
+        (!('region_support_status' in data) ||
+          data.region_support_status in ['baseline_only', 'unsupported_ml', 'validated']) &&
+        isValidOptionalTimestamp('created_at') &&
+        isValidOptionalTimestamp('updated_at');
+    }
+
+    function isValidBudgetPeriod(uid) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'uid', 'period_start', 'period_end', 'initial_declared_income_minor',
+          'currency', 'opening_allocated_minor', 'savings_rate',
+          'emergency_reserve_minor', 'future_variable_essentials_minor',
+          'state_version', 'created_at', 'updated_at'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'initial_declared_income_minor', 'opening_allocated_minor',
+          'emergency_reserve_minor', 'state_version', 'currency'
+        ]) &&
+        data.uid is string && data.uid == uid &&
+        data.initial_declared_income_minor is int && data.initial_declared_income_minor > 0 &&
+        data.opening_allocated_minor is int && data.opening_allocated_minor >= 0 &&
+        data.emergency_reserve_minor is int && data.emergency_reserve_minor >= 0 &&
+        data.state_version is int && data.state_version >= 1 &&
+        isValidString(data.currency, 3, 3) &&
+        isValidOptionalDateOrTimestamp('period_start', 32) &&
+        isValidOptionalDateOrTimestamp('period_end', 32) &&
+        (!('savings_rate' in data) ||
+          (data.savings_rate is number && data.savings_rate >= 0 && data.savings_rate <= 1) ||
+          isValidString(data.savings_rate, 1, 16)) &&
+        (!('future_variable_essentials_minor' in data) ||
+          data.future_variable_essentials_minor == null ||
+          (data.future_variable_essentials_minor is int && data.future_variable_essentials_minor >= 0)) &&
+        isValidOptionalTimestamp('created_at') &&
+        isValidOptionalTimestamp('updated_at');
+    }
+
+    function isValidTransaction(uid) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'uid', 'transaction_id', 'effective_at', 'recorded_at',
+          'tx_type', 'status', 'amount_minor', 'currency',
+          'category_id', 'essential_flag', 'linked_ref_id',
+          'idempotency_key', 'description', 'created_at', 'updated_at'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'amount_minor', 'tx_type', 'status',
+          'essential_flag', 'currency', 'description'
+        ]) &&
+        data.uid is string && data.uid == uid &&
+        data.amount_minor is int && data.amount_minor >= 0 &&
+        data.tx_type in ['income', 'expense', 'transfer', 'refund'] &&
+        data.status in ['settled', 'pending', 'reversed'] &&
+        data.essential_flag is bool &&
+        isValidString(data.currency, 3, 3) &&
+        isValidString(data.description, 0, 500) &&
+        isValidOptionalString('transaction_id', 1, 128) &&
+        isValidOptionalDateOrTimestamp('effective_at', 64) &&
+        isValidOptionalDateOrTimestamp('recorded_at', 64) &&
+        isValidOptionalString('category_id', 1, 64) &&
+        isValidNullableString('linked_ref_id', 128) &&
+        isValidNullableString('idempotency_key', 128) &&
+        isValidOptionalTimestamp('created_at') &&
+        isValidOptionalTimestamp('updated_at');
+    }
+
+    function isValidObligation(uid) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'uid', 'obligation_id', 'due_date', 'amount_minor',
+          'currency', 'status', 'linked_transaction_id',
+          'description', 'created_at', 'updated_at'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'amount_minor', 'status', 'currency', 'description'
+        ]) &&
+        data.uid is string && data.uid == uid &&
+        data.amount_minor is int && data.amount_minor >= 0 &&
+        data.status in ['pending', 'paid', 'cancelled'] &&
+        isValidString(data.currency, 3, 3) &&
+        isValidString(data.description, 0, 500) &&
+        isValidOptionalString('obligation_id', 1, 128) &&
+        isValidOptionalDateOrTimestamp('due_date', 32) &&
+        isValidNullableString('linked_transaction_id', 128) &&
+        isValidOptionalTimestamp('created_at') &&
+        isValidOptionalTimestamp('updated_at');
+    }
+
+    function isValidConsent(uid) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'uid', 'research_sharing_granted', 'consent_version',
+          'created_at', 'updated_at'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'research_sharing_granted', 'consent_version'
+        ]) &&
+        data.uid is string && data.uid == uid &&
+        data.research_sharing_granted is bool &&
+        isValidString(data.consent_version, 1, 32) &&
+        isValidOptionalDateOrTimestamp('created_at', 64) &&
+        isValidOptionalDateOrTimestamp('updated_at', 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUserProfile(uid);
+      allow update: if isOwner(uid) &&
+        isValidUserProfile(uid) &&
+        areImmutableFieldsUnchanged(['uid']) &&
+        (!('created_at' in resource.data) || areImmutableFieldsUnchanged(['created_at']));
+      allow delete: if isOwner(uid);
+
+      match /budget_periods/{periodId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidBudgetPeriod(uid);
+        allow update: if isOwner(uid) &&
+          isValidBudgetPeriod(uid) &&
+          areImmutableFieldsUnchanged(['uid']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /transactions/{txId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidTransaction(uid);
+        allow update: if isOwner(uid) &&
+          isValidTransaction(uid) &&
+          areImmutableFieldsUnchanged(['uid']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /obligations/{obId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidObligation(uid);
+        allow update: if isOwner(uid) &&
+          isValidObligation(uid) &&
+          areImmutableFieldsUnchanged(['uid']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /consents/{consentId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidConsent(uid);
+        allow update: if isOwner(uid) &&
+          isValidConsent(uid) &&
+          areImmutableFieldsUnchanged(['uid']);
+        allow delete: if isOwner(uid);
+      }
+
+      // Computed/written exclusively by trusted backend Admin SDK
+      match /recommendations/{recId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /audit_logs/{logId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+    }
+
+    // ===============================================================
+    // Default Deny Root Catch-All
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

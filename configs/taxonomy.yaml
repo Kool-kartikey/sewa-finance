@@ -1,0 +1,40 @@
+# STATUS: unvalidated placeholder (Phase 0)
+taxonomy_version: "0.1.0-draft"
+validation_status: unvalidated
+
+universal_categories:
+  - id: food_groceries
+    label: "Food / Groceries"
+    local_examples_unvalidated: [kirana, canteen, mess, ration, chai]
+  - id: transport
+    label: "Transport"
+    local_examples_unvalidated: [metro recharge, auto, bus, fuel]
+  - id: housing_utilities
+    label: "Housing / Utilities"
+    local_examples_unvalidated: [rent, electricity, water, recharge, gas]
+  - id: education_work
+    label: "Education / Work"
+    local_examples_unvalidated: [books, fees, stationery, internet]
+  - id: health_insurance
+    label: "Health / Insurance"
+    local_examples_unvalidated: [pharmacy, clinic, doctor, insurance]
+  - id: shopping_leisure
+    label: "Shopping / Leisure"
+    local_examples_unvalidated: [clothing, entertainment, dining_out]
+  - id: debt_obligations
+    label: "Debt Obligations"
+    local_examples_unvalidated: [emi, loan_repayment, credit_bill]
+  - id: family_support_gifts
+    label: "Family Support / Gifts"
+    local_examples_unvalidated: [family_transfer, gift, remittance]
+  - id: taxes_fees
+    label: "Taxes / Fees"
+    local_examples_unvalidated: [tax, bank_fee, stamp_duty]
+  - id: other_unknown
+    label: "Other / Unknown"
+    local_examples_unvalidated: []
+
+rules:
+  - "Payment method (cash, UPI, debit, credit) is stored separately from category."
+  - "Essential status (essential_flag) is user-controlled, never inferred solely from category."
+  - "Store other_unknown rather than forcing low-confidence labels."

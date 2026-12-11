@@ -1,0 +1,12 @@
+# STATUS: unvalidated placeholder (Phase 0)
+region_code: US
+country_name: United States
+currency: USD
+minor_units: 100
+default_timezone: America/New_York
+locales:
+  - en-US
+languages:
+  - en
+ml_status: unsupported_until_validated
+notes: "Placeholder configuration. US support is secondary and gated on validated data."

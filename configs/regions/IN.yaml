@@ -1,0 +1,15 @@
+# STATUS: unvalidated placeholder (Phase 0)
+region_code: IN
+country_name: India
+currency: INR
+minor_units: 100
+default_timezone: Asia/Kolkata
+locales:
+  - en-IN
+  - hi-IN
+languages:
+  - en
+  - hi
+  - hinglish
+ml_status: unsupported_until_validated
+notes: "Placeholder configuration. Do not treat as validated regional model or holiday/payday calendar."

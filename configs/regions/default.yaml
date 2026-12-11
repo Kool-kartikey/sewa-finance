@@ -1,0 +1,12 @@
+# STATUS: unvalidated placeholder (Phase 0)
+region_code: default
+country_name: unspecified
+currency: unspecified
+minor_units: 100
+default_timezone: UTC
+locales:
+  - en
+languages:
+  - en
+ml_status: baseline_only_unsupported_region
+notes: "Fallback configuration for regions without validated configs. Must run deterministic baseline only and label ML unsupported."
