@@ -1,13 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged, signOut, type User } from "firebase/auth";
-import { Activity, LogOut, RefreshCw, Shield, SlidersHorizontal } from "lucide-react";
+import {
+  Compass,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Sliders,
+  SlidersHorizontal,
+  Sun,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { ApiError, DEFAULT_API_BASE, SewaApiClient } from "./api";
+import { AppFooter } from "./components/AppFooter";
 import { AuthPanel } from "./components/AuthPanel";
+import { BrandLogo } from "./components/BrandLogo";
 import { BudgetForm } from "./components/BudgetForm";
 import { CapHero } from "./components/CapHero";
+import { ComplianceDialog } from "./components/ComplianceDialog";
+import { CustomizeDialog } from "./components/CustomizeDialog";
+import { GuideTour, WelcomeBanner } from "./components/GuideTour";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { PrivacyDialog } from "./components/PrivacyDialog";
+import { TypewriterText } from "./components/TypewriterText";
 import { getFirebaseAuth } from "./firebase";
+import { PreferencesProvider, usePreferences } from "./preferences";
+import { unlockTypewriterAudio } from "./sound";
 import type {
   BudgetPutPayload,
   BudgetResponse,
@@ -19,12 +37,21 @@ import type {
   TransactionItem,
 } from "./types";
 
-export function App() {
+function AppShell() {
+  const {
+    resolvedScheme,
+    toggleScheme,
+    tourDismissed,
+    setTourDismissed,
+    soundEnabled,
+    setSoundEnabled,
+  } = usePreferences();
+
   const [apiBase, setApiBase] = useState(DEFAULT_API_BASE);
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [devUid, setDevUid] = useState<string | null>(null);
   const [healthState, setHealthState] = useState<"waking" | "ok" | "err">("waking");
-  const [healthNote, setHealthNote] = useState("Waking server…");
+  const [healthNote, setHealthNote] = useState("Connecting");
 
   const [budget, setBudget] = useState<BudgetResponse | null>(null);
   const [recommendation, setRecommendation] = useState<RecommendationResponse | null>(null);
@@ -33,7 +60,36 @@ export function App() {
   const [obligations, setObligations] = useState<ObligationItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [complianceOpen, setComplianceOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [introPhase, setIntroPhase] = useState<"center" | "docking" | "done">(() =>
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "done"
+      : "center"
+  );
+
+  useEffect(() => {
+    if (introPhase === "done") return;
+    const dockTimer = window.setTimeout(() => setIntroPhase("docking"), 620);
+    const doneTimer = window.setTimeout(() => setIntroPhase("done"), 1180);
+    return () => {
+      window.clearTimeout(dockTimer);
+      window.clearTimeout(doneTimer);
+    };
+  }, [introPhase]);
+
+  useEffect(() => {
+    const unlock = () => unlockTypewriterAudio();
+    window.addEventListener("pointerdown", unlock, { once: true, passive: true });
+    window.addEventListener("keydown", unlock, { once: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
 
   useEffect(() => {
     const auth = getFirebaseAuth();
@@ -53,22 +109,21 @@ export function App() {
     [apiBase, fbUser, devUid]
   );
 
-  // Cold-start aware health ping
   useEffect(() => {
     let active = true;
     setHealthState("waking");
-    setHealthNote("Waking server…");
+    setHealthNote("Connecting");
     client
       .health()
       .then((res) => {
         if (!active) return;
         setHealthState("ok");
-        setHealthNote(`API ${res.version} live`);
+        setHealthNote(`API ${res.version}`);
       })
       .catch(() => {
         if (!active) return;
         setHealthState("err");
-        setHealthNote("API unreachable");
+        setHealthNote("Offline");
       });
     return () => {
       active = false;
@@ -163,84 +218,201 @@ export function App() {
   const currency = budget?.currency ?? "INR";
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-badge" aria-hidden="true">
-            <Shield size={20} />
-          </div>
-          <div>
-            <h1>S.E.W.A. Finance</h1>
-            <p>Deterministic daily safety caps · 20% savings protection</p>
+    <div className={`app-layout ${introPhase === "done" ? "intro-settled" : "intro-active"}`}>
+      {introPhase !== "done" && (
+        <div
+          className={`intro-splash ${introPhase === "docking" ? "docking" : ""}`}
+          aria-hidden="true"
+        >
+          <div className="intro-logo-wrap">
+            <BrandLogo size={76} className="intro-logo-svg" />
           </div>
         </div>
+      )}
 
-        <div className="topbar-actions">
-          <span className={`pill ${healthState}`} title={apiBase}>
-            <Activity size={14} aria-hidden="true" />
-            {healthNote}
-          </span>
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
 
-          {isSignedIn && (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={refreshAll}
-                disabled={loadingData}
-              >
-                <RefreshCw size={15} aria-hidden="true" />
-                Refresh
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setPrivacyOpen(true)}
-              >
-                <SlidersHorizontal size={15} aria-hidden="true" />
-                Privacy &amp; Export
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={handleSignOut}>
-                <LogOut size={15} aria-hidden="true" />
-                Sign out
-              </button>
-            </>
-          )}
+      <header className="site-header">
+        <div className="header-inner">
+          <div className="brand">
+            <div className={`header-logo-slot ${introPhase !== "done" ? "pre-dock" : "docked"}`}>
+              <BrandLogo size={38} />
+            </div>
+            <div className="brand-copy intro-reveal">
+              <div className="brand-title-row">
+                <h1>S.E.W.A. Finance</h1>
+                <span className="region-pill">India (INR)</span>
+              </div>
+              <p>
+                <TypewriterText
+                  text="Safe daily spending and savings protection"
+                  speedMs={28}
+                  startDelayMs={420}
+                  showCursor={false}
+                />
+              </p>
+            </div>
+          </div>
+
+          <nav className="header-nav" aria-label="Primary actions">
+            <span className={`status-indicator ${healthState}`} title={apiBase}>
+              <span className="status-dot" aria-hidden="true" />
+              {healthNote}
+            </span>
+
+            <button
+              type="button"
+              className="nav-btn"
+              onClick={() => setTourOpen(true)}
+              title="Open step-by-step guide"
+            >
+              <Compass size={15} aria-hidden="true" />
+              <span>Guide</span>
+            </button>
+
+            <button
+              type="button"
+              className="nav-btn"
+              onClick={() => {
+                unlockTypewriterAudio();
+                setSoundEnabled(!soundEnabled);
+              }}
+              aria-label={soundEnabled ? "Mute typewriter sound" : "Enable typewriter sound"}
+              title={soundEnabled ? "Typewriter sound on" : "Typewriter sound muted"}
+            >
+              {soundEnabled ? (
+                <Volume2 size={15} aria-hidden="true" />
+              ) : (
+                <VolumeX size={15} aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="nav-btn"
+              onClick={toggleScheme}
+              aria-label={
+                resolvedScheme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+              }
+              title={resolvedScheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            >
+              {resolvedScheme === "dark" ? (
+                <Sun size={15} aria-hidden="true" />
+              ) : (
+                <Moon size={15} aria-hidden="true" />
+              )}
+              <span className="hide-xs">{resolvedScheme === "dark" ? "Light" : "Dark"}</span>
+            </button>
+
+            <button
+              type="button"
+              className="nav-btn"
+              onClick={() => setCustomizeOpen(true)}
+            >
+              <Sliders size={15} aria-hidden="true" />
+              <span className="hide-xs">Settings</span>
+            </button>
+
+            {isSignedIn && (
+              <>
+                <button
+                  type="button"
+                  className="nav-btn"
+                  onClick={refreshAll}
+                  disabled={loadingData}
+                  title="Refresh data"
+                >
+                  <RefreshCw size={15} aria-hidden="true" />
+                  <span className="hide-xs">Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  className="nav-btn"
+                  onClick={() => setPrivacyOpen(true)}
+                >
+                  <SlidersHorizontal size={15} aria-hidden="true" />
+                  <span>Privacy &amp; Data</span>
+                </button>
+                <button type="button" className="nav-btn nav-btn-outline" onClick={handleSignOut}>
+                  <LogOut size={15} aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              </>
+            )}
+          </nav>
         </div>
       </header>
 
-      {globalError && (
-        <div className="alert danger" role="alert" style={{ marginBottom: "1rem" }}>
-          {globalError}
-        </div>
-      )}
-
-      {!isSignedIn ? (
-        <AuthPanel
-          apiBase={apiBase}
-          onApiBaseChange={setApiBase}
-          onDevSignIn={(uid) => setDevUid(uid)}
+      <div className="page-container">
+        <WelcomeBanner
+          visible={!tourDismissed && !tourOpen}
+          onStartTour={() => setTourOpen(true)}
+          onDismiss={() => setTourDismissed(true)}
         />
-      ) : (
-        <main className="grid-main">
-          <CapHero
-            recommendation={recommendation}
-            forecast={forecast}
-            currency={currency}
-            loading={loadingData}
-          />
-          <BudgetForm budget={budget} onSave={handleSaveBudget} />
-          <LedgerPanel
-            currency={currency}
-            hasBudget={Boolean(budget)}
-            transactions={transactions}
-            obligations={obligations}
-            onAddTransaction={handleAddTransaction}
-            onReverseTransaction={handleReverseTransaction}
-            onAddObligation={handleAddObligation}
-          />
-        </main>
-      )}
+
+        {globalError && (
+          <div className="alert danger" role="alert" style={{ marginBottom: "1rem" }}>
+            {globalError}
+          </div>
+        )}
+
+        <div id="main-content" tabIndex={-1} className="intro-reveal-delayed">
+          {!isSignedIn ? (
+            <AuthPanel
+              apiBase={apiBase}
+              onApiBaseChange={setApiBase}
+              onDevSignIn={(uid) => setDevUid(uid)}
+            />
+          ) : (
+            <main className="grid-main">
+              <CapHero
+                budget={budget}
+                recommendation={recommendation}
+                forecast={forecast}
+                transactions={transactions}
+                currency={currency}
+                loading={loadingData}
+              />
+              <BudgetForm budget={budget} onSave={handleSaveBudget} />
+              <LedgerPanel
+                currency={currency}
+                hasBudget={Boolean(budget)}
+                transactions={transactions}
+                obligations={obligations}
+                onAddTransaction={handleAddTransaction}
+                onReverseTransaction={handleReverseTransaction}
+                onAddObligation={handleAddObligation}
+              />
+            </main>
+          )}
+        </div>
+      </div>
+
+      <AppFooter
+        onOpenCompliance={() => setComplianceOpen(true)}
+        onOpenCustomize={() => setCustomizeOpen(true)}
+        onStartTour={() => setTourOpen(true)}
+        onOpenPrivacy={() => setPrivacyOpen(true)}
+        isSignedIn={isSignedIn}
+      />
+
+      <GuideTour
+        open={tourOpen}
+        onClose={(completed) => {
+          setTourOpen(false);
+          if (completed) setTourDismissed(true);
+        }}
+      />
+
+      <CustomizeDialog
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        onStartTour={() => setTourOpen(true)}
+      />
+
+      <ComplianceDialog open={complianceOpen} onClose={() => setComplianceOpen(false)} />
 
       <PrivacyDialog
         open={privacyOpen}
@@ -251,7 +423,16 @@ export function App() {
           await client.deleteAccount();
           await handleSignOut();
         }}
+        onOpenCompliance={() => setComplianceOpen(true)}
       />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <PreferencesProvider>
+      <AppShell />
+    </PreferencesProvider>
   );
 }

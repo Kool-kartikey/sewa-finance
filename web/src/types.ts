@@ -19,6 +19,10 @@ export interface BudgetResponse {
   period_end: string;
   initial_declared_income_minor: number;
   currency: string;
+  opening_allocated_minor?: number;
+  savings_rate?: string;
+  emergency_reserve_minor?: number;
+  future_variable_essentials_minor?: number | null;
   state_version: number;
 }
 
@@ -30,6 +34,7 @@ export interface BudgetPutPayload {
   opening_allocated_minor: number;
   savings_rate: string;
   emergency_reserve_minor: number;
+  future_variable_essentials_minor: number;
   state_version: number;
 }
 
@@ -58,6 +63,9 @@ export interface ForecastResponse {
   region_support: string;
   model_name?: string;
   predicted_flexible_minor: number;
+  q10_minor?: number;
+  q50_minor?: number;
+  q90_minor?: number;
   note: string;
 }
 

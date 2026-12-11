@@ -6,7 +6,7 @@ from sewa_finance.forecast.baselines import (
     NaiveLastObservedForecaster,
     SeasonalNaiveWeekdayForecaster,
 )
-from sewa_finance.forecast.boosting import SklearnQuantileBoostingForecaster
+from sewa_finance.forecast.boosting import SklearnQuantileBoostingForecaster, forecast_next_day
 from sewa_finance.forecast.features import (
     DailyObservation,
     build_daily_series,
@@ -29,5 +29,6 @@ __all__ = [
     "build_daily_series",
     "evaluate_forecasts",
     "extract_features_for_next_day",
+    "forecast_next_day",
     "rolling_origin_cutoffs",
 ]

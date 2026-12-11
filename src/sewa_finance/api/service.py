@@ -23,7 +23,7 @@ from sewa_finance.domain.models import (
     TransactionType,
     UserProfile,
 )
-from sewa_finance.forecast.baselines import EwmaBaselineForecaster
+from sewa_finance.forecast.boosting import forecast_next_day
 from sewa_finance.forecast.features import build_daily_series
 from sewa_finance.ledger.engine import Ledger
 from sewa_finance.optimizer.rolling import OptimizerPolicy, optimize_rolling_horizon
@@ -233,6 +233,10 @@ class SewaApiService:
                 "period_end": p.period_end.isoformat(),
                 "initial_declared_income_minor": p.initial_declared_income_minor,
                 "currency": p.currency,
+                "opening_allocated_minor": p.opening_allocated_minor,
+                "savings_rate": str(p.savings_rate),
+                "emergency_reserve_minor": p.emergency_reserve_minor,
+                "future_variable_essentials_minor": p.future_variable_essentials_minor,
                 "state_version": p.state_version,
             },
         )
@@ -433,14 +437,22 @@ class SewaApiService:
                     "note": "Model unavailable; deterministic rules remain active.",
                 },
             )
+        txs = list(ledger._transactions.values())
+        tz = ZoneInfo(user.timezone)
+        observed_dates = {as_of_date}
+        for tx in txs:
+            if tx.recorded_at <= cutoff:
+                tx_day = tx.effective_at.astimezone(tz).date()
+                if ledger.period.period_start <= tx_day <= as_of_date:
+                    observed_dates.add(tx_day)
         series = build_daily_series(
-            list(ledger._transactions.values()),
+            txs,
             ledger.period.period_start,
             as_of_date,
             user.timezone,
-            {as_of_date},
+            observed_dates,
         )
-        pred = EwmaBaselineForecaster().predict_next(series)
+        pred = forecast_next_day(series, region_code=user.country)
         self._audit(uid, "GET /v1/forecasts", 200)
         return ApiResponse(
             200,
@@ -449,6 +461,9 @@ class SewaApiService:
                 "region_support": user.region_support_status.value,
                 "model_name": pred.model_name,
                 "predicted_flexible_minor": pred.point_minor,
+                "q10_minor": pred.q10_minor,
+                "q50_minor": pred.q50_minor,
+                "q90_minor": pred.q90_minor,
                 "note": "Predicted spending is NOT an affordable spending cap.",
             },
         )

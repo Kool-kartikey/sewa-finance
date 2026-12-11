@@ -1,3 +1,5 @@
+export type NumberFormatMode = "auto" | "en-IN" | "en-US";
+
 const LOCALE_BY_CURRENCY: Record<string, string> = {
   INR: "en-IN",
   GBP: "en-GB",
@@ -5,9 +7,13 @@ const LOCALE_BY_CURRENCY: Record<string, string> = {
   EUR: "de-DE",
 };
 
-export function formatMinor(minor: number, currency: string = "INR"): string {
+export function formatMinor(
+  minor: number,
+  currency: string = "INR",
+  localeOverride: NumberFormatMode = "auto"
+): string {
   const code = currency.toUpperCase();
-  const locale = LOCALE_BY_CURRENCY[code] ?? "en-IN";
+  const locale = localeOverride === "auto" ? (LOCALE_BY_CURRENCY[code] ?? "en-IN") : localeOverride;
   const major = minor / 100;
   try {
     return new Intl.NumberFormat(locale, {

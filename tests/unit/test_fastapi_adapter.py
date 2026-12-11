@@ -97,6 +97,65 @@ class TestFirebaseInit(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.headers.get("access-control-allow-origin"), "http://localhost:5173")
 
+    def test_budget_recommendation_and_historical_forecast_nonzero(self) -> None:
+        from datetime import date, timedelta
+        from fastapi.testclient import TestClient
+        from sewa_finance.api.fastapi_app import DevTokenVerifier, create_app
+        from sewa_finance.api.repository import InMemorySewaRepository
+        from sewa_finance.api.service import SewaApiService
+
+        svc = SewaApiService(DevTokenVerifier(), repository=InMemorySewaRepository())
+        client = TestClient(create_app(service=svc))
+        headers = {"Authorization": "Bearer dev:alice"}
+        today = date.today()
+        period_start = (today - timedelta(days=5)).isoformat()
+        period_end = (today + timedelta(days=20)).isoformat()
+
+        put_res = client.put(
+            "/v1/budget/current",
+            headers=headers,
+            json={
+                "period_start": period_start,
+                "period_end": period_end,
+                "initial_declared_income_minor": 5000000,
+                "currency": "INR",
+                "opening_allocated_minor": 5000000,
+                "savings_rate": "0.20",
+                "emergency_reserve_minor": 0,
+                "future_variable_essentials_minor": 1500000,
+                "state_version": 1,
+            },
+        )
+        self.assertEqual(put_res.status_code, 200)
+
+        # Log an expense 2 days ago (not today) to verify historical days are included in forecast.
+        tx_day = (today - timedelta(days=2)).isoformat()
+        tx_res = client.post(
+            "/v1/transactions",
+            headers=headers,
+            json={
+                "transaction_id": "tx-hist-1",
+                "effective_at": f"{tx_day}T12:00:00+05:30",
+                "tx_type": "expense",
+                "status": "settled",
+                "amount_minor": 45000,
+                "currency": "INR",
+                "category_id": "dining_cafe",
+                "essential_flag": False,
+                "description": "Lunch",
+            },
+        )
+        self.assertEqual(tx_res.status_code, 201)
+
+        rec = client.get("/v1/recommendations/tomorrow", headers=headers).json()
+        self.assertEqual(rec["status"], "feasible")
+        self.assertGreater(rec["cap_minor"], 0)
+
+        fc = client.get("/v1/forecasts", headers=headers).json()
+        self.assertGreater(fc["predicted_flexible_minor"], 0)
+        self.assertIn("q10_minor", fc)
+        self.assertIn("q90_minor", fc)
+
 
 if __name__ == "__main__":
     unittest.main()

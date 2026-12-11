@@ -24,6 +24,7 @@ from sewa_finance.forecast import (
     SklearnQuantileBoostingForecaster,
     build_daily_series,
     extract_features_for_next_day,
+    forecast_next_day,
 )
 
 
@@ -68,6 +69,31 @@ class TestGrpBoostingAndCalibration(unittest.TestCase):
         self.assertEqual(shifted.point_minor, 1200)
         self.assertEqual(shifted.q10_minor, 700)
         self.assertEqual(shifted.q90_minor, 1700)
+
+    def test_forecast_next_day_cold_start_and_gbr_upgrade(self) -> None:
+        start = date(2026, 11, 1)
+        # Cold start (< 10 causal training rows after min_history_days=7) -> F1_ewma
+        short_end = date(2026, 11, 10)
+        short_obs = {start + timedelta(days=i) for i in range(10)}
+        short_txs = [make_tx(f"s{i}", TransactionType.EXPENSE, 200, ist_dt(2026, 11, 1 + i)) for i in range(10)]
+        short_series = build_daily_series(short_txs, start, short_end, "Asia/Kolkata", short_obs)
+        cold_pred = forecast_next_day(short_series, region_code="IN")
+        self.assertEqual(cold_pred.model_name, "F1_ewma")
+        self.assertGreater(cold_pred.point_minor, 0)
+
+        # Sufficient history (25 days -> 18 causal rows >= 10) -> F2_hist_gbr_quantile
+        long_end = date(2026, 11, 25)
+        long_obs = {start + timedelta(days=i) for i in range(25)}
+        long_txs = [
+            make_tx(f"l{i}", TransactionType.EXPENSE, 150 + (i % 5) * 20, ist_dt(2026, 11, 1 + i))
+            for i in range(25)
+        ]
+        long_series = build_daily_series(long_txs, start, long_end, "Asia/Kolkata", long_obs)
+        gbr_pred = forecast_next_day(long_series, region_code="IN")
+        self.assertEqual(gbr_pred.model_name, "F2_hist_gbr_quantile")
+        self.assertGreater(gbr_pred.point_minor, 0)
+        self.assertLessEqual(gbr_pred.q10_minor, gbr_pred.q50_minor)
+        self.assertLessEqual(gbr_pred.q50_minor, gbr_pred.q90_minor)
 
 
 if __name__ == "__main__":

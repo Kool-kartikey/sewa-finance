@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { CalendarClock, PlusCircle, Receipt, RotateCcw } from "lucide-react";
-import { formatMinor, parseMajorToMinor } from "../money";
+import { parseMajorToMinor } from "../money";
+import { usePreferences } from "../preferences";
 import type {
   ObligationCreatePayload,
   ObligationItem,
@@ -8,6 +9,16 @@ import type {
   TransactionItem,
   TxType,
 } from "../types";
+import { InfoTip } from "./InfoTip";
+
+const QUICK_CATEGORIES = [
+  { id: "groceries", essential: true },
+  { id: "medical", essential: true },
+  { id: "utilities", essential: true },
+  { id: "transport", essential: false },
+  { id: "education", essential: false },
+  { id: "dining", essential: false },
+];
 
 interface LedgerPanelProps {
   currency: string;
@@ -28,6 +39,7 @@ export function LedgerPanel({
   onReverseTransaction,
   onAddObligation,
 }: LedgerPanelProps) {
+  const { formatMoney } = usePreferences();
   const today = new Date().toISOString().slice(0, 10);
 
   const [txType, setTxType] = useState<TxType>("expense");
@@ -118,7 +130,13 @@ export function LedgerPanel({
         <form onSubmit={handleTxSubmit} noValidate>
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="tx-type">Type</label>
+              <label htmlFor="tx-type">
+                Type
+                <InfoTip
+                  label="About Transaction Types"
+                  text="Account Transfers, Opening Balances, and Debt Proceeds are never double-counted as earned income. Refunds reverse spending cleanly."
+                />
+              </label>
               <select
                 id="tx-type"
                 name="txType"
@@ -166,6 +184,25 @@ export function LedgerPanel({
                 value={txDate}
                 onChange={(e) => setTxDate(e.target.value)}
               />
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="hint" style={{ marginBottom: "0.25rem" }}>Quick categories:</span>
+            <div className="chip-row">
+              {QUICK_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`chip-btn ${txCategory === cat.id ? "active" : ""}`}
+                  onClick={() => {
+                    setTxCategory(cat.id);
+                    setTxEssential(cat.essential);
+                  }}
+                >
+                  {cat.id}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -228,10 +265,10 @@ export function LedgerPanel({
                     <td className="tabular">{t.effective_at.slice(0, 10)}</td>
                     <td>
                       {t.tx_type}
-                      {t.essential_flag ? " · essential" : ""}
+                      {t.essential_flag ? " (essential)" : ""}
                     </td>
                     <td>{t.category_id}</td>
-                    <td className="tabular">{formatMinor(t.amount_minor, t.currency)}</td>
+                    <td className="tabular">{formatMoney(t.amount_minor, t.currency)}</td>
                     <td>
                       <span className={`tag ${t.status === "reversed" ? "reversed" : ""}`}>
                         {t.status}
@@ -262,6 +299,10 @@ export function LedgerPanel({
           <h2 id="ob-heading" className="card-title">
             <CalendarClock size={18} aria-hidden="true" />
             Mandatory Obligations
+            <InfoTip
+              label="About Mandatory Obligations"
+              text="Upcoming rent, electricity, EMI, or tuition bills. Pending obligations are reserved ahead of their due date so your daily cap stays safe."
+            />
           </h2>
           <span className="tag tabular">{obligations.length} scheduled</span>
         </div>
@@ -300,7 +341,7 @@ export function LedgerPanel({
               id="ob-desc"
               name="obDesc"
               type="text"
-              placeholder="Rent, electricity, EMI…"
+              placeholder="Rent, electricity, EMI"
               value={obDesc}
               onChange={(e) => setObDesc(e.target.value)}
             />
@@ -338,7 +379,7 @@ export function LedgerPanel({
                 obligations.map((ob) => (
                   <tr key={ob.obligation_id}>
                     <td className="tabular">{ob.due_date}</td>
-                    <td className="tabular">{formatMinor(ob.amount_minor, ob.currency)}</td>
+                    <td className="tabular">{formatMoney(ob.amount_minor, ob.currency)}</td>
                     <td>
                       <span className="tag">{ob.status}</span>
                     </td>

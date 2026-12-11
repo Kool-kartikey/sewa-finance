@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { Wallet } from "lucide-react";
-import { formatMinor, parseMajorToMinor } from "../money";
+import { parseMajorToMinor } from "../money";
+import { usePreferences } from "../preferences";
 import type { BudgetPutPayload, BudgetResponse } from "../types";
+import { InfoTip } from "./InfoTip";
 
 interface BudgetFormProps {
   budget: BudgetResponse | null;
@@ -18,27 +20,58 @@ function defaultPeriodDates() {
 }
 
 export function BudgetForm({ budget, onSave }: BudgetFormProps) {
+  const { formatMoney } = usePreferences();
   const defaults = defaultPeriodDates();
   const [periodStart, setPeriodStart] = useState(budget?.period_start ?? defaults.start);
   const [periodEnd, setPeriodEnd] = useState(budget?.period_end ?? defaults.end);
   const [incomeMajor, setIncomeMajor] = useState(
     budget ? (budget.initial_declared_income_minor / 100).toFixed(2) : "50000.00"
   );
+  const [openingMajor, setOpeningMajor] = useState(
+    budget?.opening_allocated_minor !== undefined
+      ? (budget.opening_allocated_minor / 100).toFixed(2)
+      : budget
+        ? (budget.initial_declared_income_minor / 100).toFixed(2)
+        : "50000.00"
+  );
+  const [openingTouched, setOpeningTouched] = useState(Boolean(budget));
+  const [essentialsMajor, setEssentialsMajor] = useState(
+    budget?.future_variable_essentials_minor !== undefined &&
+      budget.future_variable_essentials_minor !== null
+      ? (budget.future_variable_essentials_minor / 100).toFixed(2)
+      : "15000.00"
+  );
   const [currency, setCurrency] = useState(budget?.currency ?? "INR");
-  const [savingsPct, setSavingsPct] = useState("20");
-  const [reserveMajor, setReserveMajor] = useState("0.00");
+  const [savingsPct, setSavingsPct] = useState(
+    budget?.savings_rate ? String(Math.round(Number(budget.savings_rate) * 100)) : "20"
+  );
+  const [reserveMajor, setReserveMajor] = useState(
+    budget?.emergency_reserve_minor !== undefined
+      ? (budget.emergency_reserve_minor / 100).toFixed(2)
+      : "0.00"
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const incomeMinor = parseMajorToMinor(incomeMajor);
+    const openingMinor = parseMajorToMinor(openingMajor);
+    const essentialsMinor = parseMajorToMinor(essentialsMajor);
     const reserveMinor = parseMajorToMinor(reserveMajor);
     if (incomeMinor === null || incomeMinor <= 0) {
       setError("Declared monthly income must be a positive amount (max 2 decimals).");
       return;
     }
-    if (reserveMinor === null) {
+    if (openingMinor === null || openingMinor < 0) {
+      setError("Opening cash balance must be a valid non-negative amount.");
+      return;
+    }
+    if (essentialsMinor === null || essentialsMinor < 0) {
+      setError("Estimated future essentials must be a valid non-negative amount.");
+      return;
+    }
+    if (reserveMinor === null || reserveMinor < 0) {
       setError("Emergency reserve must be a valid non-negative amount.");
       return;
     }
@@ -55,9 +88,10 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
         period_end: periodEnd,
         initial_declared_income_minor: incomeMinor,
         currency,
-        opening_allocated_minor: 0,
+        opening_allocated_minor: openingMinor,
         savings_rate: (pct / 100).toFixed(2),
         emergency_reserve_minor: reserveMinor,
+        future_variable_essentials_minor: essentialsMinor,
         state_version: (budget?.state_version ?? 0) + 1,
       });
     } catch (err) {
@@ -76,7 +110,7 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
         </h2>
         {budget && (
           <span className="tag tabular">
-            v{budget.state_version} · {formatMinor(budget.initial_declared_income_minor, budget.currency)}
+            v{budget.state_version} ({formatMoney(budget.initial_declared_income_minor, budget.currency)})
           </span>
         )}
       </div>
@@ -117,7 +151,12 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
               inputMode="decimal"
               required
               value={incomeMajor}
-              onChange={(e) => setIncomeMajor(e.target.value)}
+              onChange={(e) => {
+                setIncomeMajor(e.target.value);
+                if (!openingTouched) {
+                  setOpeningMajor(e.target.value);
+                }
+              }}
             />
           </div>
           <div className="field">
@@ -128,9 +167,9 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
               value={currency}
               onChange={(e) => setCurrency(e.target.value)}
             >
-              <option value="INR">INR (₹)</option>
-              <option value="GBP">GBP (£)</option>
+              <option value="INR">INR (₹) India</option>
               <option value="USD">USD ($)</option>
+              <option value="GBP">GBP (£)</option>
               <option value="EUR">EUR (€)</option>
             </select>
           </div>
@@ -138,30 +177,100 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
 
         <div className="form-grid">
           <div className="field">
-            <label htmlFor="savings-rate">Savings Target (%)</label>
+            <label htmlFor="opening-balance">
+              Opening Cash Balance
+              <InfoTip
+                label="About Opening Cash Balance"
+                text="Cash already available in your account for this period. Set to 0 if you plan to log income transactions separately."
+              />
+            </label>
             <input
-              id="savings-rate"
-              name="savingsRate"
-              type="number"
-              min={0}
-              max={80}
-              step={1}
-              value={savingsPct}
-              onChange={(e) => setSavingsPct(e.target.value)}
-            />
-            <span className="hint">20% protected by default.</span>
-          </div>
-          <div className="field">
-            <label htmlFor="emergency-reserve">Protected Reserve</label>
-            <input
-              id="emergency-reserve"
-              name="emergencyReserve"
+              id="opening-balance"
+              name="openingBalance"
               type="text"
               inputMode="decimal"
-              value={reserveMajor}
-              onChange={(e) => setReserveMajor(e.target.value)}
+              required
+              value={openingMajor}
+              onChange={(e) => {
+                setOpeningTouched(true);
+                setOpeningMajor(e.target.value);
+              }}
             />
           </div>
+          <div className="field">
+            <label htmlFor="future-essentials">
+              Estimated Future Essentials
+              <InfoTip
+                label="About Estimated Future Essentials"
+                text="Expected spending on food, groceries, commute, and medical needs for the rest of the period. Protected before calculating your daily discretionary cap."
+              />
+            </label>
+            <input
+              id="future-essentials"
+              name="futureEssentials"
+              type="text"
+              inputMode="decimal"
+              required
+              value={essentialsMajor}
+              onChange={(e) => setEssentialsMajor(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="savings-rate">
+            Savings Preference (%)
+            <InfoTip
+              label="About Savings Preference"
+              text="Sets how much of your declared monthly income is protected for savings. 20% is recommended; lowering it requires your explicit choice."
+            />
+          </label>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.4rem" }}>
+            {["10", "15", "20", "25", "30"].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={`btn ${savingsPct === preset ? "btn-primary" : "btn-secondary"}`}
+                style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                onClick={() => setSavingsPct(preset)}
+              >
+                {preset}%{preset === "20" ? " (Default)" : ""}
+              </button>
+            ))}
+          </div>
+          <input
+            id="savings-rate"
+            name="savingsRate"
+            type="number"
+            min={0}
+            max={80}
+            step={1}
+            value={savingsPct}
+            onChange={(e) => setSavingsPct(e.target.value)}
+          />
+          <span className="hint">
+            {Number(savingsPct) < 20
+              ? "Lowered below the 20% default by your choice."
+              : "20% is recommended. Choose any target from 0% to 80%."}
+          </span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="emergency-reserve">
+            Protected Reserve
+            <InfoTip
+              label="About Protected Reserve"
+              text="An emergency buffer kept strictly separate from daily discretionary spending and never double-counted as available cash."
+            />
+          </label>
+          <input
+            id="emergency-reserve"
+            name="emergencyReserve"
+            type="text"
+            inputMode="decimal"
+            value={reserveMajor}
+            onChange={(e) => setReserveMajor(e.target.value)}
+          />
         </div>
 
         {error && (

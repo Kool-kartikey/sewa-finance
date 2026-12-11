@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from sewa_finance.forecast.baselines import ForecastPoint, _repair_quantiles
-from sewa_finance.forecast.features import DailyObservation
+from sewa_finance.forecast.baselines import EwmaBaselineForecaster, ForecastPoint, _repair_quantiles
+from sewa_finance.forecast.features import DailyObservation, rolling_origin_cutoffs
 from sewa_finance.forecast.lagged_features import extract_features_for_next_day
 
 
@@ -76,3 +76,38 @@ class SklearnQuantileBoostingForecaster:
         if self.include_region_feature:
             feats.append(self._encode_region(region_code))
         return self.predict_from_features(feats, scale_multiplier=scale_divisor)
+
+
+def forecast_next_day(
+    history: list[DailyObservation],
+    target_field: str = "flexible_spend_minor",
+    region_code: str = "default",
+    min_history_days: int = 7,
+    min_train_rows: int = 10,
+) -> ForecastPoint:
+    """Forecast next-day spending with HistGBR quantile boosting, falling back to EWMA on cold start."""
+    if not history:
+        return ForecastPoint(0, 0, 0, 0, EwmaBaselineForecaster.model_name)
+
+    if len(history) > min_history_days:
+        rows_x: list[list[float]] = []
+        rows_y: list[float] = []
+        for train_end_idx, target_idx in rolling_origin_cutoffs(len(history), min_train_days=min_history_days):
+            target_obs = history[target_idx]
+            target_val = getattr(target_obs, target_field)
+            if not target_obs.observed or target_val is None:
+                continue
+            rows_x.append(extract_features_for_next_day(history[: train_end_idx + 1], target_field=target_field))
+            rows_y.append(float(target_val))
+
+        if len(rows_x) >= min_train_rows:
+            model = SklearnQuantileBoostingForecaster(
+                model_name="F2_hist_gbr_quantile",
+                max_iter=60,
+                max_depth=3,
+                learning_rate=0.05,
+            )
+            model.fit(np.asarray(rows_x, dtype=float), np.asarray(rows_y, dtype=float))
+            return model.predict_next(history, target_field=target_field, region_code=region_code)
+
+    return EwmaBaselineForecaster().predict_next(history, target_field=target_field)

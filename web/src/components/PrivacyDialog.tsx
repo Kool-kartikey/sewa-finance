@@ -7,6 +7,7 @@ interface PrivacyDialogProps {
   onExport: (format: "csv" | "json") => Promise<void>;
   onConsentChange: (granted: boolean) => Promise<void>;
   onDeleteAccount: () => Promise<void>;
+  onOpenCompliance?: () => void;
 }
 
 export function PrivacyDialog({
@@ -15,6 +16,7 @@ export function PrivacyDialog({
   onExport,
   onConsentChange,
   onDeleteAccount,
+  onOpenCompliance,
 }: PrivacyDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [consent, setConsent] = useState(false);
@@ -92,6 +94,26 @@ export function PrivacyDialog({
           Privacy, Export &amp; Account
         </h2>
       </div>
+
+      <p className="hint" style={{ marginTop: 0, marginBottom: "0.85rem" }}>
+        Under India&apos;s <strong>DPDP Act, 2023</strong> and <strong>GDPR</strong>, you control
+        research consent, may export your full ledger anytime, and can permanently erase your account.
+        {onOpenCompliance && (
+          <>
+            {" "}
+            <button
+              type="button"
+              className="inline-link-btn"
+              onClick={() => {
+                handleDialogClose();
+                onOpenCompliance();
+              }}
+            >
+              View compliance details
+            </button>
+          </>
+        )}
+      </p>
 
       <div className="checkbox-row">
         <input

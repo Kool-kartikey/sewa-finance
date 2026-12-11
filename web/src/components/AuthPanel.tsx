@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
-import { KeyRound, LogIn } from "lucide-react";
+import { Check, KeyRound, LogIn } from "lucide-react";
 import { getFirebaseAuth, isFirebaseConfigured } from "../firebase";
+import { TypewriterText } from "./TypewriterText";
 
 interface AuthPanelProps {
   apiBase: string;
@@ -60,26 +61,42 @@ export function AuthPanel({ apiBase, onApiBaseChange, onDevSignIn }: AuthPanelPr
   }
 
   return (
-    <section className="card" style={{ maxWidth: 520, margin: "2rem auto" }} aria-labelledby="auth-title">
+    <div className="auth-layout">
+      <div className="auth-intro">
+        <span className="region-badge-lg">India Edition (INR)</span>
+        <h2 className="auth-headline">
+          <TypewriterText
+            text="Know what you can safely spend tomorrow."
+            speedMs={34}
+            startDelayMs={650}
+          />
+        </h2>
+        <p className="auth-subcopy">
+          Plan your monthly budget in exact rupees and decimals, set aside savings first, and keep upcoming bills
+          covered without guesswork.
+        </p>
+        <ul className="auth-points">
+          <li>
+            <Check size={16} aria-hidden="true" />
+            <span>20% monthly savings protected by default (adjustable 0% to 80%)</span>
+          </li>
+          <li>
+            <Check size={16} aria-hidden="true" />
+            <span>Essential food, medical, and utility bills reserved before daily limits</span>
+          </li>
+          <li>
+            <Check size={16} aria-hidden="true" />
+            <span>Private by design: zero ad trackers, instant CSV or JSON export</span>
+          </li>
+        </ul>
+      </div>
+
+      <section className="card auth-card" aria-labelledby="auth-title">
       <div className="card-header">
         <h2 id="auth-title" className="card-title">
           <LogIn size={18} aria-hidden="true" />
-          Sign in to S.E.W.A. Finance
+          {mode === "signin" ? "Sign in to S.E.W.A. Finance" : "Create your S.E.W.A. Finance account"}
         </h2>
-      </div>
-
-      <div className="field">
-        <label htmlFor="api-base-url">Backend API URL</label>
-        <input
-          id="api-base-url"
-          name="apiBase"
-          type="url"
-          value={apiBase}
-          onChange={(e) => onApiBaseChange(e.target.value)}
-          autoCapitalize="none"
-          spellCheck={false}
-        />
-        <span className="hint">Defaults to your live Render deployment.</span>
       </div>
 
       {isFirebaseConfigured ? (
@@ -183,6 +200,23 @@ export function AuthPanel({ apiBase, onApiBaseChange, onDevSignIn }: AuthPanelPr
           </button>
         </form>
       )}
+
+      <details style={{ marginTop: "1rem", fontSize: "0.8rem", color: "var(--text-muted)" }}>
+        <summary style={{ cursor: "pointer" }}>Advanced connection settings</summary>
+        <div className="field" style={{ marginTop: "0.65rem", marginBottom: 0 }}>
+          <label htmlFor="api-base-url">Backend API URL</label>
+          <input
+            id="api-base-url"
+            name="apiBase"
+            type="url"
+            value={apiBase}
+            onChange={(e) => onApiBaseChange(e.target.value)}
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        </div>
+      </details>
     </section>
+    </div>
   );
 }
