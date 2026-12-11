@@ -1,0 +1,102 @@
+export type TxType =
+  | "expense"
+  | "income"
+  | "transfer"
+  | "refund"
+  | "opening_balance"
+  | "debt_proceeds";
+
+export type TxStatus = "pending" | "settled" | "reversed";
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+}
+
+export interface BudgetResponse {
+  uid: string;
+  period_start: string;
+  period_end: string;
+  initial_declared_income_minor: number;
+  currency: string;
+  state_version: number;
+}
+
+export interface BudgetPutPayload {
+  period_start: string;
+  period_end: string;
+  initial_declared_income_minor: number;
+  currency: string;
+  opening_allocated_minor: number;
+  savings_rate: string;
+  emergency_reserve_minor: number;
+  state_version: number;
+}
+
+export interface RecommendationResponse {
+  uid: string;
+  as_of_date: string;
+  currency: string;
+  status: "feasible" | "infeasible" | string;
+  cap_minor: number;
+  deterministic_cap_minor: number;
+  tomorrow_planned_essential_minor: number;
+  tomorrow_planned_obligations_minor: number;
+  savings_target_minor: number;
+  earned_savings_minor: number;
+  shortfall_minor: number;
+  optimizer_status: string;
+  used_fallback: boolean;
+  rules_version: string;
+  input_state_version: number;
+  explanation_codes: string[];
+  explanation: string;
+}
+
+export interface ForecastResponse {
+  status: string;
+  region_support: string;
+  model_name?: string;
+  predicted_flexible_minor: number;
+  note: string;
+}
+
+export interface TransactionItem {
+  transaction_id: string;
+  tx_type: TxType;
+  status: TxStatus;
+  amount_minor: number;
+  currency: string;
+  category_id: string;
+  essential_flag: boolean;
+  effective_at: string;
+}
+
+export interface TransactionCreatePayload {
+  transaction_id: string;
+  effective_at: string;
+  tx_type: TxType;
+  status: TxStatus;
+  amount_minor: number;
+  currency: string;
+  category_id: string;
+  essential_flag: boolean;
+  description: string;
+}
+
+export interface ObligationItem {
+  obligation_id: string;
+  due_date: string;
+  amount_minor: number;
+  currency: string;
+  status: "pending" | "paid" | "cancelled" | string;
+}
+
+export interface ObligationCreatePayload {
+  obligation_id: string;
+  due_date: string;
+  amount_minor: number;
+  currency: string;
+  status: "pending";
+  description: string;
+}

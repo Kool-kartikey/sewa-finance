@@ -76,6 +76,7 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
     """Create a FastAPI application wrapping SewaApiService."""
     try:
         from fastapi import FastAPI, Query, Request
+        from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import JSONResponse, Response
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
@@ -84,6 +85,20 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
 
     svc = service or SewaApiService(build_default_verifier(), repository=build_default_repository())
     app = FastAPI(title="S.E.W.A. Finance API", version="1.0.0")
+
+    cors_raw = os.environ.get(
+        "SEWA_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,https://sewa-finance.web.app,https://sewa-finance.firebaseapp.com",
+    )
+    cors_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
 
     async def _dispatch(
         request: Request,

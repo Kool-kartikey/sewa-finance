@@ -78,6 +78,25 @@ class TestFirebaseInit(unittest.TestCase):
         self.assertEqual(app, "new-app")
         fb.initialize_app.assert_called_once_with()
 
+    def test_fastapi_cors_headers_for_frontend(self) -> None:
+        from fastapi.testclient import TestClient
+        from sewa_finance.api.fastapi_app import create_app
+        from sewa_finance.api.repository import InMemorySewaRepository
+        from sewa_finance.api.service import SewaApiService
+        from sewa_finance.api.fastapi_app import DevTokenVerifier
+
+        svc = SewaApiService(DevTokenVerifier(), repository=InMemorySewaRepository())
+        client = TestClient(create_app(service=svc))
+        res = client.options(
+            "/v1/health",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers.get("access-control-allow-origin"), "http://localhost:5173")
+
 
 if __name__ == "__main__":
     unittest.main()

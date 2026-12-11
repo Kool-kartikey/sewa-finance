@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/firebase.ts","./src/main.tsx","./src/money.ts","./src/types.ts","./src/vite-env.d.ts","./src/components/authpanel.tsx","./src/components/budgetform.tsx","./src/components/caphero.tsx","./src/components/ledgerpanel.tsx","./src/components/privacydialog.tsx"],"version":"5.9.3"}

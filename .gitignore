@@ -33,3 +33,5 @@ data/private/
 Thumbs.db
 .vscode/
 .idea/
+.firebase/
+node_modules/
