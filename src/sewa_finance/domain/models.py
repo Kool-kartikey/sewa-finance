@@ -145,8 +145,16 @@ class Transaction:
     description: str = ""
 
     def __post_init__(self) -> None:
-        if not self.transaction_id.strip():
-            raise ValidationError("transaction_id must be non-empty.")
+        if not self.transaction_id.strip() or len(self.transaction_id) > 128:
+            raise ValidationError("transaction_id must be 1..128 non-whitespace characters.")
+        if not self.category_id.strip() or len(self.category_id) > 64:
+            raise ValidationError("category_id must be 1..64 characters.")
+        if len(self.description) > 500:
+            raise ValidationError("description cannot exceed 500 characters.")
+        if self.linked_ref_id is not None and len(self.linked_ref_id) > 128:
+            raise ValidationError("linked_ref_id cannot exceed 128 characters.")
+        if self.idempotency_key is not None and len(self.idempotency_key) > 128:
+            raise ValidationError("idempotency_key cannot exceed 128 characters.")
         if self.effective_at.tzinfo is None or self.recorded_at.tzinfo is None:
             raise ValidationError("effective_at and recorded_at must be timezone-aware datetimes.")
         _require_non_bool_int(self.amount_minor, "amount_minor")
@@ -169,8 +177,12 @@ class Obligation:
     description: str = ""
 
     def __post_init__(self) -> None:
-        if not self.obligation_id.strip():
-            raise ValidationError("obligation_id must be non-empty.")
+        if not self.obligation_id.strip() or len(self.obligation_id) > 128:
+            raise ValidationError("obligation_id must be 1..128 non-whitespace characters.")
+        if len(self.description) > 500:
+            raise ValidationError("description cannot exceed 500 characters.")
+        if self.linked_transaction_id is not None and len(self.linked_transaction_id) > 128:
+            raise ValidationError("linked_transaction_id cannot exceed 128 characters.")
         _require_non_bool_int(self.amount_minor, "amount_minor")
         if self.amount_minor < 0:
             raise ValidationError("amount_minor must be non-negative.")

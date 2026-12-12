@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import os
 import threading
+import time
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from sewa_finance.api.repository import InMemorySewaRepository, SewaRepository
 from sewa_finance.budget.engine import recommend_daily_cap
+from sewa_finance.categorize.csv_import import parse_and_preview_csv
 from sewa_finance.categorize.csv_safe import sanitize_csv_cell
 from sewa_finance.categorize.rules import UNIVERSAL_CATEGORIES, RuleCategorizer
 from sewa_finance.domain.exceptions import CurrencyMismatchError, ValidationError
@@ -51,6 +56,14 @@ def _require_strict_int(value: object, field_name: str) -> int:
 
 class AuthError(Exception):
     """Raised when authentication fails."""
+
+
+@dataclass(frozen=True)
+class TokenClaims:
+    """Verified caller identity and optional token issue timestamp (epoch seconds)."""
+
+    uid: str
+    issued_at: int | None = None
 
 
 class TokenVerifier(Protocol):
@@ -95,6 +108,7 @@ class SewaApiService:
         )
         self._locks_guard = threading.Lock()
         self._user_locks: dict[str, threading.RLock] = {}
+        self._deleted_at_epoch: dict[str, int] = {}
 
     def _lock_for(self, uid: str) -> threading.RLock:
         with self._locks_guard:
@@ -103,6 +117,37 @@ class SewaApiService:
                 lock = threading.RLock()
                 self._user_locks[uid] = lock
             return lock
+
+    def _session_tombstone_path(self, uid: str) -> Path | None:
+        cache_dir = getattr(self._model_store, "_cache_dir", None)
+        if cache_dir is None:
+            return None
+        uid_hash = hashlib.sha256(uid.encode("utf-8")).hexdigest()[:24]
+        return Path(cache_dir) / ".tombstones" / f"{uid_hash}.session.json"
+
+    def _get_deleted_at_epoch(self, uid: str) -> int | None:
+        mem_ts = self._deleted_at_epoch.get(uid)
+        tpath = self._session_tombstone_path(uid)
+        disk_ts: int | None = None
+        if tpath is not None and tpath.exists():
+            try:
+                disk_ts = int(json.loads(tpath.read_text(encoding="utf-8")).get("deleted_at_epoch", 0))
+            except Exception:
+                disk_ts = None
+        if mem_ts is None:
+            return disk_ts
+        if disk_ts is None:
+            return mem_ts
+        return max(mem_ts, disk_ts)
+
+    def _record_deleted_session_epoch(self, uid: str, deleted_ts: int) -> None:
+        self._deleted_at_epoch[uid] = max(self._deleted_at_epoch.get(uid, 0), deleted_ts)
+        tpath = self._session_tombstone_path(uid)
+        if tpath is not None:
+            tpath.parent.mkdir(parents=True, exist_ok=True)
+            tmp = tpath.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"deleted_at_epoch": self._deleted_at_epoch[uid]}), encoding="utf-8")
+            os.replace(tmp, tpath)
 
     @property
     def _audit_log(self) -> list[dict[str, str | int]]:
@@ -124,15 +169,19 @@ class SewaApiService:
         self._repo.save_user(profile)
 
     def _load_ledger(self, uid: str) -> Ledger | None:
-        period = self._repo.get_budget_period(uid)
+        user = self._repo.get_user(uid)
+        if user is None:
+            return None
+        period = self._repo.get_budget_period(uid, currency=user.currency)
         if period is None:
             return None
-        user = self._get_or_init_user(uid)
         ledger = Ledger(user, period)
         for tx in self._repo.list_transactions(uid):
-            ledger.add_transaction(tx)
+            if tx.currency == period.currency:
+                ledger.add_transaction(tx)
         for ob in self._repo.list_obligations(uid):
-            ledger.add_obligation(ob)
+            if ob.currency == period.currency:
+                ledger.add_obligation(ob)
         return ledger
 
     def _authenticate(self, headers: dict[str, str]) -> str:
@@ -142,9 +191,18 @@ class SewaApiService:
         token = auth[len("Bearer "):].strip()
         if not token:
             raise AuthError("Empty Bearer token.")
-        uid = self._verifier.verify_token(token)
+        if hasattr(self._verifier, "verify_token_claims"):
+            claims = self._verifier.verify_token_claims(token)  # type: ignore[attr-defined]
+            uid = claims.uid
+            issued_at = claims.issued_at
+        else:
+            uid = self._verifier.verify_token(token)
+            issued_at = None
         if not uid:
             raise AuthError("Invalid token.")
+        deleted_ts = self._get_deleted_at_epoch(uid)
+        if deleted_ts is not None and issued_at is not None and issued_at <= deleted_ts:
+            raise AuthError("Session invalidated by account deletion.")
         return uid
 
     def handle(
@@ -214,7 +272,13 @@ class SewaApiService:
             if m == "POST":
                 return self._post_transaction(uid, body)
             if m == "GET":
-                return self._get_transactions(uid)
+                return self._get_transactions(uid, include_all_currencies=bool(body.get("include_all_currencies", False)))
+
+        if m == "POST" and path == "/v1/transactions/import/preview":
+            return self._post_csv_import_preview(uid, body)
+
+        if m == "POST" and path == "/v1/transactions/import/commit":
+            return self._post_csv_import_commit(uid, body)
 
         if path.startswith("/v1/transactions/"):
             tx_id = path.split("/v1/transactions/", 1)[1]
@@ -264,43 +328,57 @@ class SewaApiService:
 
         return ApiResponse(404, {"error": "not_found"})
 
+    def _default_user_profile(self, uid: str) -> UserProfile:
+        default_region = os.environ.get("SEWA_DEFAULT_REGION", "IN").strip() or "IN"
+        default_curr = os.environ.get("SEWA_DEFAULT_CURRENCY") or None
+        default_tz = os.environ.get("SEWA_DEFAULT_TIMEZONE") or None
+        cfg, curr, tz_name, locale = resolve_region_config(
+            default_region,
+            currency=default_curr,
+            timezone=default_tz,
+        )
+        return UserProfile(
+            uid=uid,
+            country=cfg.region_code,
+            locale=locale,
+            currency=curr,
+            timezone=tz_name,
+            region_support_status=cfg.support_status,
+        )
+
     def _get_or_init_user(self, uid: str) -> UserProfile:
         user = self._repo.get_user(uid)
         if user is None:
-            default_region = os.environ.get("SEWA_DEFAULT_REGION", "IN").strip() or "IN"
-            default_curr = os.environ.get("SEWA_DEFAULT_CURRENCY") or None
-            default_tz = os.environ.get("SEWA_DEFAULT_TIMEZONE") or None
-            cfg, curr, tz_name, locale = resolve_region_config(
-                default_region,
-                currency=default_curr,
-                timezone=default_tz,
-            )
-            user = UserProfile(
-                uid=uid,
-                country=cfg.region_code,
-                locale=locale,
-                currency=curr,
-                timezone=tz_name,
-                region_support_status=cfg.support_status,
-            )
+            user = self._default_user_profile(uid)
             self._repo.save_user(user)
         return user
 
+    def _profile_payload(self, user: UserProfile, cfg_date_format: str | None = None) -> dict:
+        if cfg_date_format is None:
+            cfg, _, _, _ = resolve_region_config(
+                user.country,
+                currency=user.currency,
+                timezone=user.timezone,
+                locale=user.locale,
+            )
+            cfg_date_format = cfg.date_format
+        return {
+            "uid": user.uid,
+            "country": user.country,
+            "locale": user.locale,
+            "currency": user.currency,
+            "timezone": user.timezone,
+            "date_format": cfg_date_format,
+            "region_support_status": user.region_support_status.value,
+            "ml_validated": user.region_support_status == RegionSupportStatus.VALIDATED,
+        }
+
     def _get_profile(self, uid: str) -> ApiResponse:
-        user = self._get_or_init_user(uid)
+        user = self._repo.get_user(uid)
+        if user is None:
+            return ApiResponse(404, {"error": "profile_not_found", "detail": "User profile not initialized."})
         self._audit(uid, "GET /v1/profile", 200)
-        return ApiResponse(
-            200,
-            {
-                "uid": user.uid,
-                "country": user.country,
-                "locale": user.locale,
-                "currency": user.currency,
-                "timezone": user.timezone,
-                "region_support_status": user.region_support_status.value,
-                "ml_validated": user.region_support_status == RegionSupportStatus.VALIDATED,
-            },
-        )
+        return ApiResponse(200, self._profile_payload(user))
 
     def _put_profile(self, uid: str, body: dict) -> ApiResponse:
         cfg, curr, tz_name, locale = resolve_region_config(
@@ -309,6 +387,32 @@ class SewaApiService:
             timezone=str(body["timezone"]) if body.get("timezone") else None,
             locale=str(body["locale"]) if body.get("locale") else None,
         )
+        existing_periods = self._repo.list_budget_periods(uid)
+        existing_txs = self._repo.list_transactions(uid)
+        other_currencies = sorted(
+            ({p.currency for p in existing_periods} | {t.currency for t in existing_txs}) - {curr}
+        )
+        existing_user = self._repo.get_user(uid)
+        currency_changing = (
+            (existing_user is not None and existing_user.currency != curr and bool(other_currencies))
+            or (existing_user is None and bool(other_currencies))
+        )
+        if currency_changing and not bool(body.get("confirm_currency_migration", False)):
+            self._audit(uid, "PUT /v1/profile", 409)
+            return ApiResponse(
+                409,
+                {
+                    "error": "currency_migration_required",
+                    "detail": (
+                        f"Existing ledger records use {', '.join(other_currencies)}. "
+                        f"Historical amounts are never silently reinterpreted as {curr}. "
+                        f"Confirm migration (confirm_currency_migration=true) to switch to a separate {curr} ledger."
+                    ),
+                    "existing_currencies": other_currencies,
+                    "target_currency": curr,
+                },
+            )
+
         user = UserProfile(
             uid=uid,
             country=cfg.region_code,
@@ -319,24 +423,17 @@ class SewaApiService:
         )
         self._repo.save_user(user)
         self._audit(uid, "PUT /v1/profile", 200)
-        return ApiResponse(
-            200,
-            {
-                "uid": user.uid,
-                "country": user.country,
-                "locale": user.locale,
-                "currency": user.currency,
-                "timezone": user.timezone,
-                "region_support_status": user.region_support_status.value,
-                "ml_validated": user.region_support_status == RegionSupportStatus.VALIDATED,
-            },
-        )
+        payload = self._profile_payload(user, cfg_date_format=cfg.date_format)
+        if other_currencies:
+            payload["preserved_currencies"] = other_currencies
+            payload["currency_migrated"] = True
+        return ApiResponse(200, payload)
 
     def _categorizer_for(self, uid: str) -> RuleCategorizer:
         return RuleCategorizer(user_overrides=self._repo.get_category_overrides(uid))
 
     def _post_categorize_suggest(self, uid: str, body: dict) -> ApiResponse:
-        user = self._get_or_init_user(uid)
+        user = self._repo.get_user(uid) or self._default_user_profile(uid)
         desc = str(body.get("description", ""))
         pred = self._categorizer_for(uid).predict(desc)
         subcats = list(get_regional_subcategories(user.country, pred.category_id))
@@ -353,6 +450,8 @@ class SewaApiService:
         )
 
     def _post_categorize_override(self, uid: str, body: dict) -> ApiResponse:
+        if self._repo.get_user(uid) is None:
+            return ApiResponse(404, {"error": "account_not_found", "detail": "Initialize account before saving overrides."})
         desc = str(body.get("description", "")).strip()
         cat_id = str(body.get("category_id", "")).strip()
         if not desc:
@@ -368,6 +467,11 @@ class SewaApiService:
 
     def _put_budget(self, uid: str, body: dict) -> ApiResponse:
         user = self._get_or_init_user(uid)
+        req_currency = str(body.get("currency", user.currency)).strip().upper()
+        if req_currency != user.currency:
+            raise CurrencyMismatchError(
+                f"Budget currency {req_currency} does not match active profile currency {user.currency}."
+            )
         period = BudgetPeriod(
             uid=uid,
             period_start=date.fromisoformat(body["period_start"]),
@@ -375,7 +479,7 @@ class SewaApiService:
             initial_declared_income_minor=_require_strict_int(
                 body["initial_declared_income_minor"], "initial_declared_income_minor"
             ),
-            currency=body.get("currency", user.currency),
+            currency=req_currency,
             opening_allocated_minor=_require_strict_int(
                 body.get("opening_allocated_minor", 0), "opening_allocated_minor"
             ),
@@ -400,9 +504,16 @@ class SewaApiService:
         return ApiResponse(200, {"uid": uid, "state_version": period.state_version, "currency": period.currency})
 
     def _get_budget(self, uid: str) -> ApiResponse:
-        p = self._repo.get_budget_period(uid)
-        if p is None:
+        user = self._repo.get_user(uid)
+        if user is None:
             return ApiResponse(404, {"error": "budget_not_found"})
+        p = self._repo.get_budget_period(uid, currency=user.currency)
+        if p is None:
+            archived = sorted({per.currency for per in self._repo.list_budget_periods(uid) if per.currency != user.currency})
+            body: dict[str, object] = {"error": "budget_not_found", "active_currency": user.currency}
+            if archived:
+                body["preserved_currencies"] = archived
+            return ApiResponse(404, body)
         self._audit(uid, "GET /v1/budget/current", 200)
         return ApiResponse(
             200,
@@ -475,8 +586,80 @@ class SewaApiService:
                 },
             )
 
-    def _get_transactions(self, uid: str) -> ApiResponse:
+    def _post_csv_import_preview(self, uid: str, body: dict) -> ApiResponse:
+        ledger = self._load_ledger(uid)
+        if ledger is None:
+            return ApiResponse(400, {"error": "budget_not_initialized"})
+        csv_text = str(body.get("csv_text", ""))
+        if not csv_text.strip():
+            raise ValidationError("csv_text must be non-empty.")
+        user = self._get_or_init_user(uid)
+        cfg, _, _, _ = resolve_region_config(
+            user.country,
+            currency=user.currency,
+            timezone=user.timezone,
+            locale=user.locale,
+        )
+        date_fmt = str(body.get("date_format") or cfg.date_format)
+        preview = parse_and_preview_csv(
+            csv_text=csv_text,
+            target_currency=ledger.period.currency,
+            timezone_name=user.timezone,
+            date_format=date_fmt,
+            categorizer=self._categorizer_for(uid),
+        )
+        self._audit(uid, "POST /v1/transactions/import/preview", 200)
+        return ApiResponse(200, preview.to_dict())
+
+    def _post_csv_import_commit(self, uid: str, body: dict) -> ApiResponse:
+        ledger = self._load_ledger(uid)
+        if ledger is None:
+            return ApiResponse(400, {"error": "budget_not_initialized"})
+        rows = body.get("rows")
+        if not isinstance(rows, list):
+            raise ValidationError("rows must be a list of confirmed import rows.")
+        created = 0
+        deduplicated = 0
+        conflicts = 0
+        results: list[dict[str, object]] = []
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise ValidationError(f"rows[{idx}] must be an object.")
+            raw_type = str(row.get("tx_type", "")).strip().lower()
+            if not raw_type or raw_type == "unknown":
+                raise ValidationError(
+                    f"rows[{idx}] has unresolved tx_type={raw_type!r}; user confirmation is required before commit."
+                )
+            if raw_type == TransactionType.REFUND.value and not row.get("linked_ref_id") and not bool(row.get("confirm_unlinked_refund", False)):
+                raise ValidationError(
+                    f"rows[{idx}] is a refund without linked_ref_id; link an expense or confirm unlinked refund."
+                )
+            res = self._post_transaction(uid, row)
+            if res.status_code == 201:
+                created += 1
+            elif res.status_code == 200:
+                deduplicated += 1
+            elif res.status_code == 409:
+                conflicts += 1
+            else:
+                return res
+            results.append({"status_code": res.status_code, **(res.body if isinstance(res.body, dict) else {})})
+        self._audit(uid, "POST /v1/transactions/import/commit", 200)
+        return ApiResponse(
+            200,
+            {
+                "created": created,
+                "deduplicated": deduplicated,
+                "conflicts": conflicts,
+                "results": results,
+            },
+        )
+
+    def _get_transactions(self, uid: str, include_all_currencies: bool = False) -> ApiResponse:
+        user = self._repo.get_user(uid)
         txs = self._repo.list_transactions(uid)
+        if user is not None and not include_all_currencies:
+            txs = [t for t in txs if t.currency == user.currency]
         items = [
             {
                 "transaction_id": t.transaction_id,
@@ -490,7 +673,7 @@ class SewaApiService:
             }
             for t in txs
         ]
-        if self._repo.get_user(uid) is not None:
+        if user is not None:
             self._audit(uid, "GET /v1/transactions", 200)
         return ApiResponse(200, {"transactions": items})
 
@@ -503,7 +686,10 @@ class SewaApiService:
                 return ApiResponse(403, {"error": "forbidden"})
             return ApiResponse(404, {"error": "not_found"})
         ledger = self._load_ledger(uid)
-        assert ledger is not None
+        if ledger is None or existing.currency != ledger.period.currency:
+            raise CurrencyMismatchError(
+                f"Transaction currency {existing.currency} is not the active ledger currency."
+            )
         updated = Transaction(
             transaction_id=existing.transaction_id,
             uid=uid,
@@ -547,7 +733,10 @@ class SewaApiService:
                 return ApiResponse(403, {"error": "forbidden"})
             return ApiResponse(404, {"error": "not_found"})
         ledger = self._load_ledger(uid)
-        assert ledger is not None
+        if ledger is None or existing.currency != ledger.period.currency:
+            raise CurrencyMismatchError(
+                f"Transaction currency {existing.currency} is not the active ledger currency."
+            )
         reversed_tx = Transaction(
             transaction_id=existing.transaction_id,
             uid=uid,
@@ -647,7 +836,10 @@ class SewaApiService:
         )
 
     def _get_obligations(self, uid: str) -> ApiResponse:
+        user = self._repo.get_user(uid)
         obs = self._repo.list_obligations(uid)
+        if user is not None:
+            obs = [ob for ob in obs if ob.currency == user.currency]
         items = [
             {
                 "obligation_id": ob.obligation_id,
@@ -658,7 +850,7 @@ class SewaApiService:
             }
             for ob in obs
         ]
-        if self._repo.get_user(uid) is not None:
+        if user is not None:
             self._audit(uid, "GET /v1/obligations", 200)
         return ApiResponse(200, {"obligations": items})
 
@@ -706,7 +898,7 @@ class SewaApiService:
             return ApiResponse(404, {"error": "budget_not_found"})
         user = self._get_or_init_user(uid)
         cutoff = as_of or datetime.now(ZoneInfo(user.timezone))
-        snap = self._repo.get_balance_snapshot(uid)
+        snap = self._repo.get_balance_snapshot(uid, currency=ledger.period.currency)
         active_snap = (
             snap
             if snap is not None
@@ -741,6 +933,7 @@ class SewaApiService:
                     model_store=self._model_store,
                     uid=uid,
                     allow_background=True,
+                    currency=ledger.period.currency,
                 )
                 forecast_model = profile.model_name
                 forecast_version = profile.model_version
@@ -831,6 +1024,7 @@ class SewaApiService:
             model_store=self._model_store,
             uid=uid,
             allow_background=True,
+            currency=ledger.period.currency,
         )
         self._audit(uid, "GET /v1/forecasts", 200)
         fc_status = (
@@ -903,6 +1097,8 @@ class SewaApiService:
         )
 
     def _post_consent(self, uid: str, body: dict) -> ApiResponse:
+        if self._repo.get_user(uid) is None:
+            return ApiResponse(404, {"error": "account_not_found", "detail": "Initialize account before saving consent."})
         now = datetime.now(timezone.utc)
         rec = ConsentRecord(
             uid=uid,
@@ -923,6 +1119,8 @@ class SewaApiService:
         return ApiResponse(200, {"uid": uid, "research_sharing_granted": rec.research_sharing_granted})
 
     def _post_confirm_zero_day(self, uid: str, body: dict) -> ApiResponse:
+        if self._repo.get_user(uid) is None:
+            return ApiResponse(404, {"error": "account_not_found", "detail": "Initialize account before confirming zero-spend days."})
         day_str = str(body.get("date", "")).strip()
         if not day_str:
             raise ValidationError("date is required in YYYY-MM-DD format.")
@@ -933,7 +1131,10 @@ class SewaApiService:
 
     def _delete_account(self, uid: str) -> ApiResponse:
         with self._lock_for(uid):
-            # Purge all user-owned collections including audit_logs & cached ML artifacts.
+            # Invalidate active sessions, cancel/tombstone ML jobs, and purge all stored user records.
+            self._record_deleted_session_epoch(uid, int(time.time()))
+            if hasattr(self._verifier, "revoke_user"):
+                self._verifier.revoke_user(uid)  # type: ignore[attr-defined]
             self._repo.delete_user_data(uid)
             self._model_store.invalidate(uid)
         with self._locks_guard:

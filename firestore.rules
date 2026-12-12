@@ -260,50 +260,33 @@ service cloud.firestore {
     // ===============================================================
     // Collection Rules
     // ===============================================================
+    // All writes are performed exclusively by the trusted FastAPI backend
+    // (Firebase Admin SDK) after deterministic ledger, currency, refund,
+    // idempotency, and account-deletion validation. Clients may read
+    // their own records only (except server-only idempotency markers).
 
     match /users/{uid} {
       allow read: if isOwner(uid);
-      allow create: if isOwner(uid) && isValidUserProfile(uid);
-      allow update: if isOwner(uid) &&
-        isValidUserProfile(uid) &&
-        areImmutableFieldsUnchanged(['uid']) &&
-        (!('created_at' in resource.data) || areImmutableFieldsUnchanged(['created_at']));
-      allow delete: if isOwner(uid);
+      allow write: if false;
 
       match /budget_periods/{periodId} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && isValidBudgetPeriod(uid);
-        allow update: if isOwner(uid) &&
-          isValidBudgetPeriod(uid) &&
-          areImmutableFieldsUnchanged(['uid']);
-        allow delete: if isOwner(uid);
+        allow write: if false;
       }
 
       match /transactions/{txId} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && isValidTransaction(uid);
-        allow update: if isOwner(uid) &&
-          isValidTransaction(uid) &&
-          areImmutableFieldsUnchanged(['uid']);
-        allow delete: if isOwner(uid);
+        allow write: if false;
       }
 
       match /obligations/{obId} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && isValidObligation(uid);
-        allow update: if isOwner(uid) &&
-          isValidObligation(uid) &&
-          areImmutableFieldsUnchanged(['uid']);
-        allow delete: if isOwner(uid);
+        allow write: if false;
       }
 
       match /consents/{consentId} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && isValidConsent(uid);
-        allow update: if isOwner(uid) &&
-          isValidConsent(uid) &&
-          areImmutableFieldsUnchanged(['uid']);
-        allow delete: if isOwner(uid);
+        allow write: if false;
       }
 
       // Computed/written exclusively by trusted backend Admin SDK

@@ -12,7 +12,19 @@ MINOR_UNIT_FACTORS: dict[str, int] = {
     "USD": 100,
     "EUR": 100,
     "GBP": 100,
+    "CAD": 100,
+    "AUD": 100,
+    "SGD": 100,
+    "AED": 100,
+    "CHF": 100,
+    "CNY": 100,
     "JPY": 1,
+    "KRW": 1,
+    "VND": 1,
+    "BHD": 1000,
+    "KWD": 1000,
+    "OMR": 1000,
+    "JOD": 1000,
 }
 
 
@@ -27,6 +39,16 @@ def normalize_currency(currency: str) -> str:
 def minor_unit_factor(currency: str) -> int:
     """Return minor units per major unit for a currency (default 100)."""
     return MINOR_UNIT_FACTORS.get(normalize_currency(currency), 100)
+
+
+def minor_unit_decimals(currency: str) -> int:
+    """Return decimal places for a currency's minor unit (0, 2, or 3)."""
+    factor = minor_unit_factor(currency)
+    if factor == 1:
+        return 0
+    if factor == 1000:
+        return 3
+    return 2
 
 
 def ceil_multiply(amount_minor: int, rate: Decimal) -> int:

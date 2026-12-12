@@ -27,7 +27,8 @@ class SewaRepository(Protocol):
     def get_user(self, uid: str) -> UserProfile | None: ...
     def save_user(self, profile: UserProfile) -> None: ...
 
-    def get_budget_period(self, uid: str) -> BudgetPeriod | None: ...
+    def get_budget_period(self, uid: str, currency: str | None = None) -> BudgetPeriod | None: ...
+    def list_budget_periods(self, uid: str) -> list[BudgetPeriod]: ...
     def save_budget_period(self, period: BudgetPeriod) -> None: ...
 
     def list_transactions(self, uid: str) -> list[Transaction]: ...
@@ -40,7 +41,7 @@ class SewaRepository(Protocol):
     def get_obligation(self, uid: str, ob_id: str) -> Obligation | None: ...
     def save_obligation(self, ob: Obligation) -> None: ...
 
-    def get_balance_snapshot(self, uid: str) -> BalanceSnapshot | None: ...
+    def get_balance_snapshot(self, uid: str, currency: str | None = None) -> BalanceSnapshot | None: ...
     def save_balance_snapshot(self, snapshot: BalanceSnapshot) -> None: ...
 
     def get_category_overrides(self, uid: str) -> dict[str, str]: ...
@@ -83,11 +84,13 @@ class InMemorySewaRepository:
         self._lock = threading.RLock()
         self._users: dict[str, UserProfile] = {}
         self._periods: dict[str, BudgetPeriod] = {}
+        self._periods_by_currency: dict[str, dict[str, BudgetPeriod]] = {}
         self._transactions: dict[str, dict[str, Transaction]] = {}
         self._idempotency: dict[str, dict[str, str]] = {}
         self._tx_owner: dict[str, str] = {}
         self._obligations: dict[str, dict[str, Obligation]] = {}
         self._snapshots: dict[str, BalanceSnapshot] = {}
+        self._snapshots_by_currency: dict[str, dict[str, BalanceSnapshot]] = {}
         self._confirmed_zero_dates: dict[str, set[date]] = {}
         self._category_overrides: dict[str, dict[str, str]] = {}
         self._consents: dict[str, dict[str, Any]] = {}
@@ -101,13 +104,20 @@ class InMemorySewaRepository:
         with self._lock:
             self._users[profile.uid] = profile
 
-    def get_budget_period(self, uid: str) -> BudgetPeriod | None:
+    def get_budget_period(self, uid: str, currency: str | None = None) -> BudgetPeriod | None:
         with self._lock:
+            if currency is not None:
+                return self._periods_by_currency.get(uid, {}).get(currency.upper())
             return self._periods.get(uid)
+
+    def list_budget_periods(self, uid: str) -> list[BudgetPeriod]:
+        with self._lock:
+            return list(self._periods_by_currency.get(uid, {}).values())
 
     def save_budget_period(self, period: BudgetPeriod) -> None:
         with self._lock:
             self._periods[period.uid] = period
+            self._periods_by_currency.setdefault(period.uid, {})[period.currency] = period
 
     def list_transactions(self, uid: str) -> list[Transaction]:
         with self._lock:
@@ -168,13 +178,16 @@ class InMemorySewaRepository:
         with self._lock:
             self._obligations.setdefault(ob.uid, {})[ob.obligation_id] = ob
 
-    def get_balance_snapshot(self, uid: str) -> BalanceSnapshot | None:
+    def get_balance_snapshot(self, uid: str, currency: str | None = None) -> BalanceSnapshot | None:
         with self._lock:
+            if currency is not None:
+                return self._snapshots_by_currency.get(uid, {}).get(currency.upper())
             return self._snapshots.get(uid)
 
     def save_balance_snapshot(self, snapshot: BalanceSnapshot) -> None:
         with self._lock:
             self._snapshots[snapshot.uid] = snapshot
+            self._snapshots_by_currency.setdefault(snapshot.uid, {})[snapshot.currency] = snapshot
 
     def get_category_overrides(self, uid: str) -> dict[str, str]:
         with self._lock:
@@ -214,12 +227,14 @@ class InMemorySewaRepository:
         with self._lock:
             self._users.pop(uid, None)
             self._periods.pop(uid, None)
+            self._periods_by_currency.pop(uid, None)
             txs = self._transactions.pop(uid, {})
             for tx_id in txs:
                 self._tx_owner.pop(tx_id, None)
             self._idempotency.pop(uid, None)
             self._obligations.pop(uid, None)
             self._snapshots.pop(uid, None)
+            self._snapshots_by_currency.pop(uid, None)
             self._confirmed_zero_dates.pop(uid, None)
             self._category_overrides.pop(uid, None)
             self._consents.pop(uid, None)
@@ -274,11 +289,8 @@ class FirestoreSewaRepository:
             }
         )
 
-    def get_budget_period(self, uid: str) -> BudgetPeriod | None:
-        snap = self._user_doc(uid).collection("budget_periods").document("current").get()
-        if not snap.exists:
-            return None
-        d = snap.to_dict() or {}
+    @staticmethod
+    def _doc_to_period(d: dict[str, Any]) -> BudgetPeriod:
         fve = d.get("future_variable_essentials_minor")
         return BudgetPeriod(
             uid=str(d["uid"]),
@@ -293,6 +305,35 @@ class FirestoreSewaRepository:
             state_version=int(d.get("state_version", 1)),
             savings_rate_override_confirmed=bool(d.get("savings_rate_override_confirmed", False)),
         )
+
+    def get_budget_period(self, uid: str, currency: str | None = None) -> BudgetPeriod | None:
+        col = self._user_doc(uid).collection("budget_periods")
+        if currency is not None:
+            curr = currency.upper()
+            snap = col.document(curr).get()
+            if snap.exists:
+                return self._doc_to_period(snap.to_dict() or {})
+            cur_snap = col.document("current").get()
+            if cur_snap.exists:
+                period = self._doc_to_period(cur_snap.to_dict() or {})
+                if period.currency == curr:
+                    return period
+            return None
+        snap = col.document("current").get()
+        if not snap.exists:
+            return None
+        return self._doc_to_period(snap.to_dict() or {})
+
+    def list_budget_periods(self, uid: str) -> list[BudgetPeriod]:
+        snaps = self._user_doc(uid).collection("budget_periods").stream()
+        by_curr: dict[str, BudgetPeriod] = {}
+        for s in snaps:
+            d = s.to_dict() or {}
+            if not d:
+                continue
+            p = self._doc_to_period(d)
+            by_curr[p.currency] = p
+        return list(by_curr.values())
 
     def save_budget_period(self, period: BudgetPeriod) -> None:
         payload: dict[str, Any] = {
@@ -309,7 +350,9 @@ class FirestoreSewaRepository:
         }
         if period.future_variable_essentials_minor is not None:
             payload["future_variable_essentials_minor"] = int(period.future_variable_essentials_minor)
-        self._user_doc(period.uid).collection("budget_periods").document("current").set(payload)
+        col = self._user_doc(period.uid).collection("budget_periods")
+        col.document(period.currency).set(payload)
+        col.document("current").set(payload)
 
     @staticmethod
     def _doc_to_tx(d: dict[str, Any]) -> Transaction:
@@ -475,11 +518,26 @@ class FirestoreSewaRepository:
             payload["linked_transaction_id"] = ob.linked_transaction_id
         self._user_doc(ob.uid).collection("obligations").document(ob.obligation_id).set(payload)
 
-    def get_balance_snapshot(self, uid: str) -> BalanceSnapshot | None:
-        snap = self._user_doc(uid).collection("balance_snapshots").document("current").get()
+    def get_balance_snapshot(self, uid: str, currency: str | None = None) -> BalanceSnapshot | None:
+        col = self._user_doc(uid).collection("balance_snapshots")
+        if currency is not None:
+            curr = currency.upper()
+            snap = col.document(curr).get()
+            if snap.exists:
+                d = snap.to_dict() or {}
+                return BalanceSnapshot(
+                    uid=str(d["uid"]),
+                    as_of=datetime.fromisoformat(str(d["as_of"])),
+                    total_allocated_cash_minor=int(d["total_allocated_cash_minor"]),
+                    earmarked_savings_minor=int(d["earmarked_savings_minor"]),
+                    currency=str(d["currency"]),
+                )
+        snap = col.document("current").get()
         if not snap.exists:
             return None
         d = snap.to_dict() or {}
+        if currency is not None and str(d.get("currency", "")).upper() != currency.upper():
+            return None
         return BalanceSnapshot(
             uid=str(d["uid"]),
             as_of=datetime.fromisoformat(str(d["as_of"])),
@@ -489,15 +547,16 @@ class FirestoreSewaRepository:
         )
 
     def save_balance_snapshot(self, snapshot: BalanceSnapshot) -> None:
-        self._user_doc(snapshot.uid).collection("balance_snapshots").document("current").set(
-            {
-                "uid": snapshot.uid,
-                "as_of": snapshot.as_of.isoformat(),
-                "total_allocated_cash_minor": int(snapshot.total_allocated_cash_minor),
-                "earmarked_savings_minor": int(snapshot.earmarked_savings_minor),
-                "currency": snapshot.currency,
-            }
-        )
+        payload = {
+            "uid": snapshot.uid,
+            "as_of": snapshot.as_of.isoformat(),
+            "total_allocated_cash_minor": int(snapshot.total_allocated_cash_minor),
+            "earmarked_savings_minor": int(snapshot.earmarked_savings_minor),
+            "currency": snapshot.currency,
+        }
+        col = self._user_doc(snapshot.uid).collection("balance_snapshots")
+        col.document(snapshot.currency).set(payload)
+        col.document("current").set(payload)
 
     def get_category_overrides(self, uid: str) -> dict[str, str]:
         snaps = self._user_doc(uid).collection("category_overrides").stream()

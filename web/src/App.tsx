@@ -262,7 +262,7 @@ function AppShell() {
     setObligations([]);
   }
 
-  const currency = budget?.currency ?? "INR";
+  const currency = budget?.currency ?? profile?.currency ?? "INR";
 
   return (
     <div className={`app-layout ${introPhase === "done" ? "intro-settled" : "intro-active"}`}>
@@ -424,9 +424,10 @@ function AppShell() {
                 currency={currency}
                 loading={loadingData}
               />
-              <BudgetForm budget={budget} onSave={handleSaveBudget} />
+              <BudgetForm budget={budget} defaultCurrency={currency} onSave={handleSaveBudget} />
               <LedgerPanel
                 currency={currency}
+                dateFormat={profile?.date_format ?? "DMY"}
                 hasBudget={Boolean(budget)}
                 transactions={transactions}
                 obligations={obligations}
@@ -466,6 +467,7 @@ function AppShell() {
         onClose={() => setCustomizeOpen(false)}
         onStartTour={() => setTourOpen(true)}
         profile={profile}
+        hasActiveLedger={Boolean(budget || transactions.length > 0)}
         onSaveProfile={handleSaveProfile}
       />
 

@@ -9,6 +9,7 @@ interface CustomizeDialogProps {
   onClose: () => void;
   onStartTour: () => void;
   profile?: UserProfileResponse | null;
+  hasActiveLedger?: boolean;
   onSaveProfile?: (payload: UserProfilePutPayload) => Promise<void>;
 }
 
@@ -17,11 +18,13 @@ export function CustomizeDialog({
   onClose,
   onStartTour,
   profile,
+  hasActiveLedger = false,
   onSaveProfile,
 }: CustomizeDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [regionBusy, setRegionBusy] = useState(false);
   const [regionMsg, setRegionMsg] = useState<string | null>(null);
+  const [pendingMigration, setPendingMigration] = useState<UserProfilePutPayload | null>(null);
   const {
     scheme,
     systemScheme,
@@ -167,8 +170,14 @@ export function CustomizeDialog({
                   disabled={regionBusy}
                   className={`btn btn-sm ${active ? "btn-primary" : "btn-secondary"}`}
                   onClick={async () => {
+                    if (hasActiveLedger && profile.currency !== preset.currency) {
+                      setPendingMigration(preset);
+                      setRegionMsg(null);
+                      return;
+                    }
                     setRegionBusy(true);
                     setRegionMsg(null);
+                    setPendingMigration(null);
                     try {
                       await onSaveProfile(preset);
                       setRegionMsg(`Region updated to ${preset.country} (${preset.currency}).`);
@@ -188,6 +197,46 @@ export function CustomizeDialog({
             Active: {profile.country} · {profile.currency} · {profile.timezone} (ML status:{" "}
             <strong>{profile.region_support_status}</strong>)
           </span>
+          {pendingMigration && (
+            <div className="alert warn" role="status" style={{ marginTop: "0.5rem" }}>
+              <p style={{ margin: "0 0 0.45rem 0", fontSize: "0.82rem" }}>
+                Switch active ledger from <strong>{profile.currency}</strong> to{" "}
+                <strong>{pendingMigration.currency}</strong>? Historical {profile.currency} records
+                remain preserved in {profile.currency} and are never silently converted.
+              </p>
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={regionBusy}
+                  onClick={async () => {
+                    setRegionBusy(true);
+                    try {
+                      await onSaveProfile({ ...pendingMigration, confirm_currency_migration: true });
+                      setRegionMsg(
+                        `Migrated active ledger to ${pendingMigration.country} (${pendingMigration.currency}); ${profile.currency} records preserved.`
+                      );
+                      setPendingMigration(null);
+                    } catch (err) {
+                      setRegionMsg(err instanceof Error ? err.message : "Migration failed.");
+                    } finally {
+                      setRegionBusy(false);
+                    }
+                  }}
+                >
+                  Confirm {pendingMigration.currency} Ledger
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={regionBusy}
+                  onClick={() => setPendingMigration(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           {regionMsg && <span className="hint">{regionMsg}</span>}
         </div>
       )}

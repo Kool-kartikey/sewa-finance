@@ -4,6 +4,7 @@ country_name: unspecified
 currency: unspecified
 minor_units: 100
 default_timezone: UTC
+date_format: ISO
 locales:
   - en
 languages:

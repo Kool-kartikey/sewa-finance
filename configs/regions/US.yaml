@@ -4,6 +4,7 @@ country_name: United States
 currency: USD
 minor_units: 100
 default_timezone: America/New_York
+date_format: MDY
 locales:
   - en-US
 languages:

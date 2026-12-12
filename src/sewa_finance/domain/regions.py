@@ -26,6 +26,7 @@ class RegionConfig:
     languages: tuple[str, ...]
     ml_status: str
     support_status: RegionSupportStatus
+    date_format: str = "ISO"
 
 
 REGIONAL_SUBCATEGORIES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -122,6 +123,7 @@ def _load_region_file(region_code: str) -> RegionConfig | None:
         languages=tuple(raw.get("languages", ["en"])),  # type: ignore[arg-type]
         ml_status=ml_status,
         support_status=support,
+        date_format=str(raw.get("date_format", "ISO")),
     )
 
 
@@ -161,6 +163,7 @@ def resolve_region_config(
             languages=fallback.languages,
             ml_status="unsupported_region_baseline_only",
             support_status=RegionSupportStatus.UNSUPPORTED_ML,
+            date_format="DMY" if code == "GB" else fallback.date_format,
         )
 
     resolved_currency = normalize_currency(currency) if currency else cfg.currency

@@ -2,9 +2,11 @@ export type TxType =
   | "expense"
   | "income"
   | "transfer"
+  | "savings_transfer"
   | "refund"
-  | "opening_balance"
-  | "debt_proceeds";
+  | "debt_proceed";
+
+export type CsvProposedTxType = TxType | "unknown";
 
 export type TxStatus = "pending" | "settled" | "reversed";
 
@@ -86,6 +88,7 @@ export interface UserProfileResponse {
   locale: string;
   currency: string;
   timezone: string;
+  date_format?: "DMY" | "MDY" | "ISO" | string;
   region_support_status: string;
   ml_validated: boolean;
 }
@@ -95,6 +98,7 @@ export interface UserProfilePutPayload {
   currency?: string;
   timezone?: string;
   locale?: string;
+  confirm_currency_migration?: boolean;
 }
 
 export interface CategorySuggestResponse {
@@ -133,8 +137,41 @@ export interface TransactionCreatePayload {
   currency: string;
   category_id: string;
   essential_flag: boolean;
+  linked_ref_id?: string | null;
   idempotency_key?: string;
   description: string;
+}
+
+export interface CsvPreviewRow {
+  row_number: number;
+  transaction_id: string;
+  idempotency_key: string;
+  effective_at: string;
+  iso_date: string;
+  direction: "credit" | "debit";
+  proposed_type: CsvProposedTxType;
+  requires_confirmation: boolean;
+  confirmation_reason: string | null;
+  amount_minor: number;
+  currency: string;
+  category_id: string;
+  essential_flag: boolean;
+  description: string;
+  linked_ref_id?: string | null;
+}
+
+export interface CsvRejectedRow {
+  row_number: number;
+  reason_code: string;
+  reason: string;
+  redacted_snippet: string;
+}
+
+export interface CsvPreviewResult {
+  total_rows: number;
+  ready_rows: CsvPreviewRow[];
+  unresolved_rows: CsvPreviewRow[];
+  rejected_rows: CsvRejectedRow[];
 }
 
 export interface ObligationItem {

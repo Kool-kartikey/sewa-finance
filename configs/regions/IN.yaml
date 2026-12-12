@@ -4,6 +4,7 @@ country_name: India
 currency: INR
 minor_units: 100
 default_timezone: Asia/Kolkata
+date_format: DMY
 locales:
   - en-IN
   - hi-IN

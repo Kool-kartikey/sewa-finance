@@ -11,11 +11,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { formatLocalNoonIso, parsePiiSafeStatementCsv } from "../csvImport";
+import { formatLocalNoonIso, previewPiiSafeStatementCsv, previewRowToCreatePayload } from "../csvImport";
 import { parseMajorToMinor } from "../money";
 import { usePreferences } from "../preferences";
 import type {
   CategorySuggestResponse,
+  CsvPreviewResult,
   ObligationCreatePayload,
   ObligationItem,
   ReconcileResponse,
@@ -38,6 +39,7 @@ const QUICK_CATEGORIES = [
 
 interface LedgerPanelProps {
   currency: string;
+  dateFormat?: string;
   hasBudget: boolean;
   transactions: TransactionItem[];
   obligations: ObligationItem[];
@@ -54,6 +56,7 @@ interface LedgerPanelProps {
 
 export function LedgerPanel({
   currency,
+  dateFormat = "DMY",
   hasBudget,
   transactions,
   obligations,
@@ -81,6 +84,8 @@ export function LedgerPanel({
   const [txNotice, setTxNotice] = useState<string | null>(null);
   const [txBusy, setTxBusy] = useState(false);
   const [suggestion, setSuggestion] = useState<CategorySuggestResponse | null>(null);
+  const [csvPreview, setCsvPreview] = useState<CsvPreviewResult | null>(null);
+  const [csvResolutions, setCsvResolutions] = useState<Record<number, TxType | "skip">>({});
 
   const [obAmount, setObAmount] = useState("");
   const [obDue, setObDue] = useState(today);
@@ -117,19 +122,55 @@ export function LedgerPanel({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    setTxBusy(true);
     setTxError(null);
     setTxNotice(null);
     try {
       const text = await file.text();
-      const { payloads, skipped } = parsePiiSafeStatementCsv(text, currency);
+      const preview = previewPiiSafeStatementCsv(text, currency, dateFormat);
+      if (preview.ready_rows.length === 0 && preview.unresolved_rows.length === 0) {
+        setCsvPreview(preview.rejected_rows.length > 0 ? preview : null);
+        setTxError("No importable rows found. Check required Date/Amount columns or currency match.");
+        return;
+      }
+      const initialResolutions: Record<number, TxType | "skip"> = {};
+      for (const row of preview.unresolved_rows) {
+        initialResolutions[row.row_number] =
+          row.proposed_type === "unknown" ? "skip" : (row.proposed_type as TxType);
+      }
+      setCsvResolutions(initialResolutions);
+      setCsvPreview(preview);
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "CSV preview failed.");
+    }
+  }
+
+  async function handleCommitCsvPreview() {
+    if (!csvPreview) return;
+    setTxBusy(true);
+    setTxError(null);
+    setTxNotice(null);
+    try {
+      const payloads: TransactionCreatePayload[] = csvPreview.ready_rows.map((r) =>
+        previewRowToCreatePayload(r, r.proposed_type as TxType)
+      );
+      for (const row of csvPreview.unresolved_rows) {
+        const chosen = csvResolutions[row.row_number] ?? "skip";
+        if (chosen !== "skip") {
+          payloads.push(previewRowToCreatePayload(row, chosen));
+        }
+      }
       if (payloads.length === 0) {
-        setTxError("No valid rows found. CSV needs Date and Amount (or Debit/Credit) columns.");
+        setTxError("No rows selected for import (unresolved rows are skipped until confirmed).");
         return;
       }
       const { created, deduplicated } = await onImportTransactions(payloads);
+      const skippedCount =
+        csvPreview.rejected_rows.length +
+        csvPreview.unresolved_rows.filter((r) => (csvResolutions[r.row_number] ?? "skip") === "skip").length;
+      setCsvPreview(null);
+      setCsvResolutions({});
       setTxNotice(
-        `Imported ${created} new entries (${deduplicated} duplicate, ${skipped} skipped; PII stripped locally).`
+        `Imported ${created} new entries (${deduplicated} duplicate, ${skippedCount} skipped/rejected; local pattern redaction applied).`
       );
     } catch (err) {
       setTxError(err instanceof Error ? err.message : "CSV import failed.");
@@ -154,8 +195,8 @@ export function LedgerPanel({
 
   async function handleReconcileSubmit(e: FormEvent) {
     e.preventDefault();
-    const cashMinor = parseMajorToMinor(recCashMajor);
-    const savMinor = parseMajorToMinor(recSavingsMajor);
+    const cashMinor = parseMajorToMinor(recCashMajor, currency);
+    const savMinor = parseMajorToMinor(recSavingsMajor, currency);
     if (cashMinor === null || cashMinor < 0) {
       setRecError("Enter your current bank/wallet balance (non-negative).");
       return;
@@ -178,9 +219,9 @@ export function LedgerPanel({
 
   async function handleTxSubmit(e: FormEvent) {
     e.preventDefault();
-    const minor = parseMajorToMinor(txAmount);
+    const minor = parseMajorToMinor(txAmount, currency);
     if (minor === null || minor <= 0) {
-      setTxError("Enter a positive amount (up to 2 decimal places).");
+      setTxError("Enter a valid positive amount matching currency precision.");
       return;
     }
     setTxBusy(true);
@@ -211,7 +252,7 @@ export function LedgerPanel({
 
   async function handleObSubmit(e: FormEvent) {
     e.preventDefault();
-    const minor = parseMajorToMinor(obAmount);
+    const minor = parseMajorToMinor(obAmount, currency);
     if (minor === null || minor <= 0) {
       setObError("Enter a positive obligation amount.");
       return;
@@ -297,9 +338,9 @@ export function LedgerPanel({
                 <option value="expense">Expense</option>
                 <option value="income">Earned Income</option>
                 <option value="transfer">Account Transfer (Neutral)</option>
+                <option value="savings_transfer">Savings Transfer</option>
                 <option value="refund">Refund</option>
-                <option value="opening_balance">Opening Balance</option>
-                <option value="debt_proceeds">Debt Proceeds</option>
+                <option value="debt_proceed">Debt Proceeds</option>
               </select>
             </div>
             <div className="field">
@@ -424,6 +465,97 @@ export function LedgerPanel({
             {txBusy ? "Recording…" : "Add Transaction"}
           </button>
         </form>
+
+        {csvPreview && (
+          <div className="alert info" role="region" aria-label="CSV import preview" style={{ marginTop: "0.9rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+              <strong>
+                CSV Preview ({csvPreview.ready_rows.length} ready · {csvPreview.unresolved_rows.length} need confirmation · {csvPreview.rejected_rows.length} rejected)
+              </strong>
+              <span className="hint">
+                Local regex redaction minimizes common IDs before upload, but is not complete anonymization.
+              </span>
+            </div>
+
+            {csvPreview.unresolved_rows.length > 0 && (
+              <div className="table-wrap" style={{ marginTop: "0.6rem" }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Description</th>
+                      <th>Amount</th>
+                      <th>Confirm Type</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {csvPreview.unresolved_rows.map((row) => (
+                      <tr key={row.transaction_id}>
+                        <td className="tabular">{row.iso_date}</td>
+                        <td>
+                          <div>{row.description || "(no description)"}</div>
+                          {row.confirmation_reason && <div className="hint">{row.confirmation_reason}</div>}
+                        </td>
+                        <td className="tabular">{formatMoney(row.amount_minor, row.currency)}</td>
+                        <td>
+                          <select
+                            aria-label={`Confirm type for row ${row.row_number}`}
+                            value={csvResolutions[row.row_number] ?? "skip"}
+                            onChange={(e) =>
+                              setCsvResolutions((prev) => ({
+                                ...prev,
+                                [row.row_number]: e.target.value as TxType | "skip",
+                              }))
+                            }
+                          >
+                            <option value="skip">Skip (do not import)</option>
+                            <option value="income">Earned Income</option>
+                            <option value="transfer">Internal Transfer</option>
+                            <option value="savings_transfer">Savings Transfer</option>
+                            <option value="refund">Refund</option>
+                            <option value="debt_proceed">Debt Proceeds</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {csvPreview.rejected_rows.length > 0 && (
+              <ul className="hint" style={{ margin: "0.5rem 0 0.5rem 1.1rem", padding: 0 }}>
+                {csvPreview.rejected_rows.slice(0, 5).map((rej) => (
+                  <li key={`${rej.row_number}-${rej.reason_code}`}>
+                    Row {rej.row_number} [{rej.reason_code}]: {rej.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.6rem", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={txBusy}
+                onClick={handleCommitCsvPreview}
+              >
+                Confirm &amp; Import
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={txBusy}
+                onClick={() => {
+                  setCsvPreview(null);
+                  setCsvResolutions({});
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="table-wrap" style={{ marginTop: "1rem" }}>
           <table>

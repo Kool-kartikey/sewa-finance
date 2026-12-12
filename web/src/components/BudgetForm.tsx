@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Wallet } from "lucide-react";
-import { parseMajorToMinor } from "../money";
+import { minorToMajorInput, parseMajorToMinor } from "../money";
 import { usePreferences } from "../preferences";
 import type { BudgetPutPayload, BudgetResponse } from "../types";
 import { InfoTip } from "./InfoTip";
 
 interface BudgetFormProps {
   budget: BudgetResponse | null;
+  defaultCurrency?: string;
   onSave: (payload: BudgetPutPayload) => Promise<void>;
 }
 
@@ -19,35 +20,36 @@ function defaultPeriodDates() {
   return { start, end };
 }
 
-export function BudgetForm({ budget, onSave }: BudgetFormProps) {
+export function BudgetForm({ budget, defaultCurrency = "INR", onSave }: BudgetFormProps) {
   const { formatMoney } = usePreferences();
   const defaults = defaultPeriodDates();
+  const activeCurr = budget?.currency ?? defaultCurrency;
   const [periodStart, setPeriodStart] = useState(budget?.period_start ?? defaults.start);
   const [periodEnd, setPeriodEnd] = useState(budget?.period_end ?? defaults.end);
   const [incomeMajor, setIncomeMajor] = useState(
-    budget ? (budget.initial_declared_income_minor / 100).toFixed(2) : "50000.00"
+    budget ? minorToMajorInput(budget.initial_declared_income_minor, activeCurr) : "50000.00"
   );
   const [openingMajor, setOpeningMajor] = useState(
     budget?.opening_allocated_minor !== undefined
-      ? (budget.opening_allocated_minor / 100).toFixed(2)
+      ? minorToMajorInput(budget.opening_allocated_minor, activeCurr)
       : budget
-        ? (budget.initial_declared_income_minor / 100).toFixed(2)
+        ? minorToMajorInput(budget.initial_declared_income_minor, activeCurr)
         : "50000.00"
   );
   const [openingTouched, setOpeningTouched] = useState(Boolean(budget));
   const [essentialsMajor, setEssentialsMajor] = useState(
     budget?.future_variable_essentials_minor !== undefined &&
       budget.future_variable_essentials_minor !== null
-      ? (budget.future_variable_essentials_minor / 100).toFixed(2)
+      ? minorToMajorInput(budget.future_variable_essentials_minor, activeCurr)
       : "15000.00"
   );
-  const [currency, setCurrency] = useState(budget?.currency ?? "INR");
+  const [currency, setCurrency] = useState(activeCurr);
   const [savingsPct, setSavingsPct] = useState(
     budget?.savings_rate ? String(Math.round(Number(budget.savings_rate) * 100)) : "20"
   );
   const [reserveMajor, setReserveMajor] = useState(
     budget?.emergency_reserve_minor !== undefined
-      ? (budget.emergency_reserve_minor / 100).toFixed(2)
+      ? minorToMajorInput(budget.emergency_reserve_minor, activeCurr)
       : "0.00"
   );
   const [error, setError] = useState<string | null>(null);
@@ -55,10 +57,10 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    const incomeMinor = parseMajorToMinor(incomeMajor);
-    const openingMinor = parseMajorToMinor(openingMajor);
-    const essentialsMinor = parseMajorToMinor(essentialsMajor);
-    const reserveMinor = parseMajorToMinor(reserveMajor);
+    const incomeMinor = parseMajorToMinor(incomeMajor, currency);
+    const openingMinor = parseMajorToMinor(openingMajor, currency);
+    const essentialsMinor = parseMajorToMinor(essentialsMajor, currency);
+    const reserveMinor = parseMajorToMinor(reserveMajor, currency);
     if (incomeMinor === null || incomeMinor <= 0) {
       setError("Declared monthly income must be a positive amount (max 2 decimals).");
       return;
@@ -172,6 +174,7 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
               <option value="USD">USD ($)</option>
               <option value="GBP">GBP (£)</option>
               <option value="EUR">EUR (€)</option>
+              <option value="JPY">JPY (¥)</option>
             </select>
           </div>
         </div>

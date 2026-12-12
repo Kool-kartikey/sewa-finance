@@ -102,6 +102,7 @@ def forecast_next_day(
     model_store: ForecastModelStore | None = None,
     uid: str = "default",
     allow_background: bool = False,
+    currency: str = "GLOBAL",
 ) -> ForecastPoint:
     """Forecast next-day spending with HistGBR quantile boosting, falling back to EWMA on cold start."""
     if not history:
@@ -115,6 +116,7 @@ def forecast_next_day(
             min_history_days=min_history_days,
             min_train_rows=min_train_rows,
             allow_background=allow_background,
+            currency=currency,
         )
         if model is not None:
             return model.predict_next(history, target_field=target_field, region_code=region_code)
@@ -169,6 +171,7 @@ def forecast_horizon_profile(
     model_store: ForecastModelStore | None = None,
     uid: str = "default",
     allow_background: bool = False,
+    currency: str = "GLOBAL",
 ) -> ForecastHorizonProfile:
     """Produce a causal multi-day discretionary spend profile over the remaining period.
 
@@ -212,6 +215,7 @@ def forecast_horizon_profile(
             min_history_days=min_history_days,
             min_train_rows=min_train_rows,
             allow_background=allow_background,
+            currency=currency,
         )
         if meta is not None:
             model_version = meta.model_version

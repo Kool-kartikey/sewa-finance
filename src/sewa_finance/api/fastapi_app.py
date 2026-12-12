@@ -1,18 +1,21 @@
 """FastAPI adapter for the framework-independent SewaApiService."""
 
+import asyncio
 import hashlib
 import json
 import os
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
 from sewa_finance.api.firebase_init import ensure_firebase_app
 from sewa_finance.api.repository import FirestoreSewaRepository, InMemorySewaRepository, SewaRepository
-from sewa_finance.api.service import AuthError, SewaApiService, TokenVerifier
+from sewa_finance.api.service import AuthError, SewaApiService, TokenClaims, TokenVerifier
 
 _VALID_ENVS = frozenset({"development", "test", "staging", "production"})
+MAX_REQUEST_BODY_BYTES = 1_048_576  # 1 MiB ceiling to prevent payload OOM
 
 
 def get_sewa_env() -> str:
@@ -52,17 +55,28 @@ class FirebaseTokenVerifier:
         ensure_firebase_app()
         self._fb_auth = fb_auth
 
-    def verify_token(self, token: str) -> str:
+    def verify_token_claims(self, token: str) -> TokenClaims:
         try:
             decoded = self._fb_auth.verify_id_token(token, check_revoked=True)
             uid = str(decoded.get("uid", "")).strip()
             if not uid:
                 raise AuthError("Token missing uid claim.")
-            return uid
+            raw_iat = decoded.get("iat")
+            iat = int(raw_iat) if isinstance(raw_iat, (int, float)) else None
+            return TokenClaims(uid=uid, issued_at=iat)
         except AuthError:
             raise
         except Exception as exc:  # pragma: no cover - external SDK error path
             raise AuthError(f"Firebase token verification failed: {exc}") from exc
+
+    def verify_token(self, token: str) -> str:
+        return self.verify_token_claims(token).uid
+
+    def revoke_user(self, uid: str) -> None:
+        try:
+            self._fb_auth.revoke_refresh_tokens(uid)
+        except Exception:  # pragma: no cover - best-effort revocation if user already deleted
+            pass
 
 
 def build_default_verifier() -> TokenVerifier:
@@ -100,31 +114,44 @@ def build_default_repository() -> SewaRepository:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe in-memory per-client sliding-window rate limiter."""
+    """Thread-safe bounded-memory per-client sliding-window rate limiter."""
 
-    def __init__(self, max_requests: int = 120, window_seconds: float = 60.0) -> None:
-        if max_requests <= 0 or window_seconds <= 0:
-            raise ValueError("max_requests and window_seconds must be positive.")
+    def __init__(
+        self,
+        max_requests: int = 120,
+        window_seconds: float = 60.0,
+        max_keys: int = 4096,
+    ) -> None:
+        if max_requests <= 0 or window_seconds <= 0 or max_keys <= 0:
+            raise ValueError("max_requests, window_seconds, and max_keys must be positive.")
         self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self._hits: dict[str, deque[float]] = {}
+        self.max_keys = max_keys
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key: str, now: float | None = None) -> tuple[bool, int]:
         ts = time.monotonic() if now is None else now
         cutoff = ts - self.window_seconds
         with self._lock:
-            q = self._hits.setdefault(key, deque())
+            q = self._hits.get(key)
+            if q is None:
+                q = deque()
+                self._hits[key] = q
+            else:
+                self._hits.move_to_end(key)
             while q and q[0] <= cutoff:
                 q.popleft()
             if len(q) >= self.max_requests:
                 retry_after = max(1, int(self.window_seconds - (ts - q[0])) + 1)
                 return False, retry_after
             q.append(ts)
-            if len(self._hits) > 4096:
+            if len(self._hits) > self.max_keys:
                 stale = [k for k, vals in self._hits.items() if not vals or vals[-1] <= cutoff]
                 for k in stale:
                     self._hits.pop(k, None)
+                while len(self._hits) > self.max_keys:
+                    self._hits.popitem(last=False)
             return True, 0
 
 
@@ -157,6 +184,10 @@ def create_app(
 
     svc = service or SewaApiService(build_default_verifier(), repository=build_default_repository())
     limiter = rate_limiter or build_default_rate_limiter()
+    max_workers = max(1, min(32, int(os.environ.get("SEWA_MAX_WORKERS", "8"))))
+    max_concurrent = max(1, min(128, int(os.environ.get("SEWA_MAX_CONCURRENT_REQUESTS", "32"))))
+    worker_pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="sewa-api-worker")
+    concurrency_sem = asyncio.Semaphore(max_concurrent)
     app = FastAPI(title="S.E.W.A. Finance API", version="1.0.0")
 
     cors_raw = os.environ.get(
@@ -173,8 +204,14 @@ def create_app(
             allow_headers=["Authorization", "Content-Type"],
         )
 
+    def _client_host(request: Request) -> str:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",")[0].strip() or "unknown"
+        return request.client.host if request.client else "unknown"
+
     def _rate_limit_key(request: Request) -> str:
-        host = request.client.host if request.client else "unknown"
+        host = _client_host(request)
         auth = request.headers.get("authorization", "")
         if auth.startswith("Bearer "):
             tok_hash = hashlib.sha256(auth[7:].encode("utf-8")).hexdigest()[:16]
@@ -199,6 +236,8 @@ def create_app(
         headers = {k: v for k, v in request.headers.items()}
         if payload is None and method in {"POST", "PUT", "PATCH"}:
             raw = await request.body()
+            if len(raw) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse(content={"error": "payload_too_large"}, status_code=413)
             if raw:
                 try:
                     parsed = json.loads(raw)
@@ -207,13 +246,18 @@ def create_app(
                 if not isinstance(parsed, dict):
                     return JSONResponse(content={"error": "invalid_json_object"}, status_code=400)
                 payload = parsed
-        res = svc.handle(
-            method=method,
-            path=path,
-            headers=headers,
-            payload=payload,
-            force_model_outage=force_model_outage,
-        )
+        loop = asyncio.get_running_loop()
+        async with concurrency_sem:
+            res = await loop.run_in_executor(
+                worker_pool,
+                lambda: svc.handle(
+                    method=method,
+                    path=path,
+                    headers=headers,
+                    payload=payload,
+                    force_model_outage=force_model_outage,
+                ),
+            )
         if res.content_type == "text/csv":
             return Response(content=str(res.body), status_code=res.status_code, media_type="text/csv")
         return JSONResponse(content=res.body, status_code=res.status_code)
@@ -249,6 +293,14 @@ def create_app(
     @app.post("/v1/transactions")
     async def post_transaction(request: Request) -> Response:
         return await _dispatch(request, "POST", "/v1/transactions")
+
+    @app.post("/v1/transactions/import/preview")
+    async def post_transactions_import_preview(request: Request) -> Response:
+        return await _dispatch(request, "POST", "/v1/transactions/import/preview")
+
+    @app.post("/v1/transactions/import/commit")
+    async def post_transactions_import_commit(request: Request) -> Response:
+        return await _dispatch(request, "POST", "/v1/transactions/import/commit")
 
     @app.get("/v1/transactions")
     async def get_transactions(request: Request) -> Response:
