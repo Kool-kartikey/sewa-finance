@@ -20,7 +20,11 @@ from sewa_finance.forecast.baselines import (
     _repair_quantiles,
 )
 from sewa_finance.forecast.features import DailyObservation, rolling_origin_cutoffs
-from sewa_finance.forecast.lagged_features import extract_features_for_next_day
+from sewa_finance.forecast.lagged_features import (
+    DEFAULT_KNOWN_REGIONS,
+    encode_region_onehot,
+    extract_features_for_next_day,
+)
 
 
 class SklearnQuantileBoostingForecaster:
@@ -35,10 +39,11 @@ class SklearnQuantileBoostingForecaster:
         random_state: int = 42,
         include_region_feature: bool = False,
         min_samples_leaf: int = 20,
+        known_regions: tuple[str, ...] = DEFAULT_KNOWN_REGIONS,
     ) -> None:
         self.model_name = model_name
         self.include_region_feature = include_region_feature
-        self._region_map: dict[str, float] = {}
+        self.known_regions = known_regions
         common = dict(
             max_iter=max_iter,
             max_depth=max_depth,
@@ -52,10 +57,8 @@ class SklearnQuantileBoostingForecaster:
         self._m90 = HistGradientBoostingRegressor(loss="quantile", quantile=0.90, **common)
         self._fitted = False
 
-    def _encode_region(self, region_code: str) -> float:
-        if region_code not in self._region_map:
-            self._region_map[region_code] = float(len(self._region_map))
-        return self._region_map[region_code]
+    def _encode_region(self, region_code: str) -> list[float]:
+        return encode_region_onehot(region_code, known_regions=self.known_regions)
 
     def fit(
         self,
@@ -89,7 +92,7 @@ class SklearnQuantileBoostingForecaster:
     ) -> ForecastPoint:
         feats = extract_features_for_next_day(history, target_field=target_field, scale_divisor=scale_divisor)
         if self.include_region_feature:
-            feats.append(self._encode_region(region_code))
+            feats.extend(self._encode_region(region_code))
         return self.predict_from_features(feats, scale_multiplier=scale_divisor)
 
 

@@ -104,3 +104,31 @@ class EwmaBaselineForecaster:
         q10, q50, q90 = _residual_quantiles(residuals, point)
         p, q10, q50, q90 = _repair_quantiles(point, q10, q50, q90)
         return ForecastPoint(p, q10, q50, q90, self.model_name)
+
+
+class RobustMedianCalendarForecaster:
+    """F1_robust_median: rolling median baseline with MAD-calibrated residual intervals."""
+
+    model_name = "F1_robust_median"
+
+    def __init__(self, window: int = 28) -> None:
+        if window < 1:
+            raise ValueError("window must be >= 1.")
+        self.window = window
+
+    def predict_next(
+        self,
+        history: list[DailyObservation],
+        target_field: str = "flexible_spend_minor",
+    ) -> ForecastPoint:
+        import statistics
+
+        obs = [int(getattr(d, target_field)) for d in history if d.observed and getattr(d, target_field) is not None]
+        if not obs:
+            return ForecastPoint(0, 0, 0, 0, self.model_name)
+        recent = obs[-self.window :]
+        med = int(round(statistics.median(recent)))
+        residuals = [v - med for v in recent]
+        q10, q50, q90 = _residual_quantiles(residuals, med)
+        p, q10, q50, q90 = _repair_quantiles(med, q10, q50, q90)
+        return ForecastPoint(p, q10, q50, q90, self.model_name)

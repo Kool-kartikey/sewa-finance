@@ -28,6 +28,7 @@ from sewa_finance.forecast import (
     forecast_horizon_profile,
     forecast_next_day,
 )
+from sewa_finance.forecast.lagged_features import DEFAULT_KNOWN_REGIONS
 
 
 class TestGrpBoostingAndCalibration(unittest.TestCase):
@@ -45,7 +46,7 @@ class TestGrpBoostingAndCalibration(unittest.TestCase):
 
     def test_quantile_boosting_fit_and_quantile_order(self) -> None:
         rng = np.random.default_rng(42)
-        X = rng.normal(size=(40, len(FEATURE_NAMES) + 1))
+        X = rng.normal(size=(40, len(FEATURE_NAMES) + len(DEFAULT_KNOWN_REGIONS) + 1))
         y = np.maximum(0.0, 5000.0 + 1000.0 * X[:, 0] + rng.normal(scale=500.0, size=40))
 
         model = SklearnQuantileBoostingForecaster(max_iter=20, max_depth=3, include_region_feature=True)
