@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import zipfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from sewa_finance.data_audit.canonical import (
+    CanonicalLoadResult,
+    CanonicalTransaction,
+    DataQualityReport,
+)
 from sewa_finance.domain.models import Transaction, TransactionStatus, TransactionType
+from sewa_finance.forecast.features import DailyObservationState, build_daily_series
 
 UK_TZ = ZoneInfo("Europe/London")
 
@@ -155,3 +162,100 @@ def load_moneydata_xlsx(xlsx_path: str | Path, uid: str = "moneydata_uk_01") -> 
         date_max=max(observed_dates) if observed_dates else None,
         observed_dates=observed_dates,
     )
+
+
+class MoneyDataAdapter:
+    """Canonical FinancialDataAdapter for MoneyData (UK/GBP single retail account)."""
+
+    source_id = "moneydata_mendeley"
+    entity_granularity = "individual"
+
+    def __init__(
+        self,
+        xlsx_path: str | Path,
+        uid: str = "moneydata_uk_01",
+        ingested_at: datetime | None = None,
+    ) -> None:
+        self.xlsx_path = Path(xlsx_path)
+        self.uid = uid
+        self.ingested_at = ingested_at or datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
+
+    def load(self) -> CanonicalLoadResult:
+        raw = load_moneydata_xlsx(self.xlsx_path, uid=self.uid)
+        tx_type_counts: Counter[str] = Counter()
+        category_counts: Counter[str] = Counter()
+        canonical_txs: list[CanonicalTransaction] = []
+
+        for tx in raw.transactions:
+            tx_type_counts[tx.tx_type.value] += 1
+            category_counts[tx.category_id] += 1
+            canonical_txs.append(
+                CanonicalTransaction(
+                    transaction_id=tx.transaction_id,
+                    entity_id=tx.uid,
+                    entity_granularity="individual",
+                    region_code="GB",
+                    event_occurred_at=tx.effective_at,
+                    source_observed_at=tx.effective_at,
+                    ingested_at=self.ingested_at,
+                    corrected_at=None,
+                    tx_type=tx.tx_type.value,
+                    original_currency=tx.currency,
+                    original_amount_minor=tx.amount_minor,
+                    user_confirmed_essential=None,
+                    global_category=tx.category_id,
+                    regional_subcategory=tx.description.lower().replace(" ", "_") or None,
+                    observation_completeness=DailyObservationState.PARTIAL,
+                    description=tx.description,
+                )
+            )
+
+        series = (
+            build_daily_series(
+                raw.transactions,
+                raw.date_min,
+                raw.date_max,
+                "Europe/London",
+                raw.observed_dates,
+                partial_dates=raw.observed_dates,
+            )
+            if raw.date_min is not None and raw.date_max is not None
+            else []
+        )
+        state_counts = Counter(obs.observation_state for obs in series)
+        span_days = float((raw.date_max - raw.date_min).days + 1) if raw.date_min and raw.date_max else 0.0
+
+        report = DataQualityReport(
+            source_id=self.source_id,
+            entity_granularity="individual",
+            region_code="GB",
+            currency="GBP",
+            total_raw_rows=raw.total_raw_rows,
+            parsed_rows=len(raw.transactions),
+            skipped_or_malformed_rows=raw.skipped_empty_rows,
+            unknown_type_rows=0,
+            correction_event_rows=0,
+            distinct_entities=1,
+            date_min=raw.date_min.isoformat() if raw.date_min else None,
+            date_max=raw.date_max.isoformat() if raw.date_max else None,
+            median_span_days=span_days,
+            complete_days=state_counts.get(DailyObservationState.COMPLETE, 0),
+            partial_days=state_counts.get(DailyObservationState.PARTIAL, 0),
+            confirmed_zero_days=state_counts.get(DailyObservationState.CONFIRMED_ZERO, 0),
+            missing_days=state_counts.get(DailyObservationState.MISSING, 0),
+            unknown_days=state_counts.get(DailyObservationState.UNKNOWN, 0),
+            tx_type_counts=dict(tx_type_counts),
+            category_counts=dict(category_counts),
+            notes=(
+                "Single anonymized UK/GBP retail account (cannot support multi-user or India claims).",
+                "Active transaction days are marked PARTIAL; absent days are marked MISSING (absent != confirmed zero).",
+                "~1,771 rows lack raw category labels and map to other_unknown.",
+            ),
+        )
+        return CanonicalLoadResult(
+            source_id=self.source_id,
+            entity_granularity="individual",
+            transactions=tuple(canonical_txs),
+            daily_series_by_entity={self.uid: series},
+            quality_report=report,
+        )

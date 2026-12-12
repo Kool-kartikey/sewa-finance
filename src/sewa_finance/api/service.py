@@ -549,11 +549,18 @@ class SewaApiService:
             else:
                 resolved_cat = cat_str
 
+            raw_eff = datetime.fromisoformat(body["effective_at"])
+            raw_rec = datetime.fromisoformat(body["recorded_at"]) if body.get("recorded_at") else raw_eff
+            raw_src_obs = (
+                datetime.fromisoformat(body["source_observed_at"])
+                if body.get("source_observed_at")
+                else None
+            )
             tx = Transaction(
                 transaction_id=str(body["transaction_id"]),
                 uid=uid,
-                effective_at=datetime.fromisoformat(body["effective_at"]),
-                recorded_at=datetime.fromisoformat(body.get("recorded_at", body["effective_at"])),
+                effective_at=raw_eff,
+                recorded_at=raw_rec,
                 tx_type=TransactionType(body["tx_type"]),
                 status=TransactionStatus(body.get("status", "settled")),
                 amount_minor=_require_strict_int(body["amount_minor"], "amount_minor"),
@@ -563,6 +570,7 @@ class SewaApiService:
                 linked_ref_id=body.get("linked_ref_id"),
                 idempotency_key=body.get("idempotency_key"),
                 description=desc,
+                source_observed_at=raw_src_obs,
             )
             # Validate ledger invariants (e.g. currency match) before atomic persistence.
             Ledger(ledger.user, ledger.period).add_transaction(tx)
@@ -634,7 +642,10 @@ class SewaApiService:
                 raise ValidationError(
                     f"rows[{idx}] is a refund without linked_ref_id; link an expense or confirm unlinked refund."
                 )
-            res = self._post_transaction(uid, row)
+            commit_row = dict(row)
+            commit_row.setdefault("source_observed_at", commit_row.get("effective_at"))
+            commit_row.setdefault("recorded_at", datetime.now(timezone.utc).isoformat())
+            res = self._post_transaction(uid, commit_row)
             if res.status_code == 201:
                 created += 1
             elif res.status_code == 200:
@@ -865,14 +876,17 @@ class SewaApiService:
         as_of_date = cutoff.astimezone(tz).date()
         txs = list(ledger._transactions.values())
         history_start = ledger.period.period_start
+        zero_dates: set[date] = set()
         observed_dates = {as_of_date}
         for zero_day in self._repo.list_confirmed_zero_dates(user.uid):
             if zero_day <= as_of_date:
+                zero_dates.add(zero_day)
                 observed_dates.add(zero_day)
                 if zero_day < history_start:
                     history_start = zero_day
         for tx in txs:
-            if tx.recorded_at <= cutoff:
+            source_obs = tx.source_observed_at if tx.source_observed_at is not None else tx.recorded_at
+            if tx.recorded_at <= cutoff and source_obs <= cutoff:
                 tx_day = tx.effective_at.astimezone(tz).date()
                 if tx_day <= as_of_date:
                     observed_dates.add(tx_day)
@@ -884,6 +898,8 @@ class SewaApiService:
             as_of_date,
             user.timezone,
             observed_dates,
+            confirmed_zero_dates=zero_dates,
+            as_of_cutoff=cutoff,
         )
 
     def _get_recommendation(

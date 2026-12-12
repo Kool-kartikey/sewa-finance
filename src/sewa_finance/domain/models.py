@@ -143,6 +143,8 @@ class Transaction:
     linked_ref_id: str | None = None
     idempotency_key: str | None = None
     description: str = ""
+    source_observed_at: datetime | None = None
+    corrected_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.transaction_id.strip() or len(self.transaction_id) > 128:
@@ -157,6 +159,10 @@ class Transaction:
             raise ValidationError("idempotency_key cannot exceed 128 characters.")
         if self.effective_at.tzinfo is None or self.recorded_at.tzinfo is None:
             raise ValidationError("effective_at and recorded_at must be timezone-aware datetimes.")
+        if self.source_observed_at is not None and self.source_observed_at.tzinfo is None:
+            raise ValidationError("source_observed_at must be a timezone-aware datetime.")
+        if self.corrected_at is not None and self.corrected_at.tzinfo is None:
+            raise ValidationError("corrected_at must be a timezone-aware datetime.")
         _require_non_bool_int(self.amount_minor, "amount_minor")
         if self.amount_minor < 0:
             raise ValidationError("amount_minor must be non-negative.")
