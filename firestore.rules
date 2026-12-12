@@ -37,7 +37,7 @@ rules_version = '2';
 // Fields:
 //   - uid: string (required, immutable, must equal {uid})
 //   - amount_minor: int (required, >= 0)
-//   - tx_type: string (required, enum: ['income', 'expense', 'transfer', 'refund'])
+//   - tx_type: string (required, enum: ['income', 'expense', 'transfer', 'savings_transfer', 'refund', 'debt_proceed'])
 //   - status: string (required, enum: ['settled', 'pending', 'reversed'])
 //   - essential_flag: bool (required)
 //   - currency: string (required, length 3)
@@ -162,6 +162,7 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
           'uid', 'period_start', 'period_end', 'initial_declared_income_minor',
           'currency', 'opening_allocated_minor', 'savings_rate',
+          'savings_rate_override_confirmed',
           'emergency_reserve_minor', 'future_variable_essentials_minor',
           'state_version', 'created_at', 'updated_at'
         ]) &&
@@ -180,6 +181,8 @@ service cloud.firestore {
         (!('savings_rate' in data) ||
           (data.savings_rate is number && data.savings_rate >= 0 && data.savings_rate <= 1) ||
           isValidString(data.savings_rate, 1, 16)) &&
+        (!('savings_rate_override_confirmed' in data) ||
+          data.savings_rate_override_confirmed is bool) &&
         (!('future_variable_essentials_minor' in data) ||
           data.future_variable_essentials_minor == null ||
           (data.future_variable_essentials_minor is int && data.future_variable_essentials_minor >= 0)) &&
@@ -201,7 +204,7 @@ service cloud.firestore {
         ]) &&
         data.uid is string && data.uid == uid &&
         data.amount_minor is int && data.amount_minor >= 0 &&
-        data.tx_type in ['income', 'expense', 'transfer', 'refund'] &&
+        data.tx_type in ['income', 'expense', 'transfer', 'savings_transfer', 'refund', 'debt_proceed'] &&
         data.status in ['settled', 'pending', 'reversed'] &&
         data.essential_flag is bool &&
         isValidString(data.currency, 3, 3) &&
@@ -312,6 +315,26 @@ service cloud.firestore {
       match /audit_logs/{logId} {
         allow read: if isOwner(uid);
         allow write: if false;
+      }
+
+      match /confirmed_zero_dates/{dayId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /balance_snapshots/{snapId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /category_overrides/{overrideId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      // Server-side idempotency markers; never readable or writable by clients
+      match /idempotency/{keyId} {
+        allow read, write: if false;
       }
     }
 

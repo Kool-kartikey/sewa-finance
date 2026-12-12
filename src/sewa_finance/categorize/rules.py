@@ -35,6 +35,13 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "tiffin",
         "khana",
         "roti",
+        "किराना",
+        "राशन",
+        "सब्जी",
+        "दूध",
+        "चाय",
+        "खाना",
+        "रोटी",
     ),
     "transport": (
         "metro recharge",
@@ -51,6 +58,12 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "ola",
         "ticket",
         "pass",
+        "मेट्रो",
+        "ऑटो",
+        "रिक्शा",
+        "बस",
+        "पेट्रोल",
+        "टिकट",
     ),
     "housing_utilities": (
         "rent",
@@ -65,6 +78,11 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "broadband",
         "wifi",
         "maintenance",
+        "किराया",
+        "बिजली",
+        "पानी",
+        "गैस",
+        "रिचार्ज",
     ),
     "education_work": (
         "books",
@@ -77,6 +95,9 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "printout",
         "photocopy",
         "course",
+        "किताब",
+        "ट्यूशन",
+        "फीस",
     ),
     "health_insurance": (
         "dawai",
@@ -89,6 +110,11 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "insurance",
         "bima",
         "pathology",
+        "दवाई",
+        "दवा",
+        "अस्पताल",
+        "डॉक्टर",
+        "बीमा",
     ),
     "shopping_leisure": (
         "clothes",
@@ -101,6 +127,9 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "amazon",
         "flipkart",
         "shopping",
+        "कपड़े",
+        "सिनेमा",
+        "खरीदारी",
     ),
     "debt_obligations": (
         "emi",
@@ -110,6 +139,9 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "credit bill",
         "interest",
         "kist",
+        "कर्ज",
+        "किस्त",
+        "ईएमआई",
     ),
     "family_support_gifts": (
         "family",
@@ -120,6 +152,9 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "remittance",
         "mummy",
         "papa",
+        "परिवार",
+        "शगुन",
+        "उपहार",
     ),
     "taxes_fees": (
         "tax",
@@ -130,6 +165,9 @@ DEFAULT_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
         "fine",
         "challan",
         "stamp duty",
+        "टैक्स",
+        "चालान",
+        "जुर्माना",
     ),
 }
 
@@ -145,7 +183,8 @@ class CategoryPrediction:
 
 
 def _normalize_text(text: str) -> str:
-    cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
+    # Preserve ASCII alphanumeric + Devanagari (\u0900-\u097F) for English/Hindi/Hinglish matching.
+    cleaned = re.sub(r"[^a-z0-9\u0900-\u097f\s]", " ", text.lower())
     return re.sub(r"\s+", " ", cleaned).strip()
 
 

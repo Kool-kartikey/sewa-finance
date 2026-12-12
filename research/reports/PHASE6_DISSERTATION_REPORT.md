@@ -1,11 +1,17 @@
-# S.E.W.A. Finance — Phase 6 Dissertation & Portfolio Evidence Report
+# S.E.W.A. Finance — Dissertation & Portfolio Evidence Report
 
-**Date:** 2026-12-11  
-**Total Cloud / API Spend:** ₹0 (100% local CPU + Docker)  
+**Date:** 2026-12-12  
+**Total Cloud / API Spend:** ₹0 (100% local CPU + Docker; Firebase/Render free tiers)  
+**Environment & Versions:** `Python 3.14.3`, `Windows-11-10.0.26300-SP0` (`12` logical CPUs, `AMD64`), `numpy 2.3.5`, `scipy 1.16.3`, `scikit-learn 1.7.2`, `fastapi 0.167.0`, `joblib 1.5.2`, `Node v24.13.1` (`npm 11.19.0`).  
+**Datasets:**
+- Primary daily-ledger benchmark: `moneydata_mendeley` (`laramee26openBankTransactionData.xlsx`, SHA-256 `716eaf9ad4a3cf60dc9c9c8a20ed9a917c545a1b5f139f40ed91d2104faa3ff7`, `CC BY 4.0`, `8,314` rows, `2015-07-27` to `2022-07-25`).
+- Indian-context `context_only` benchmarks: `phonepe_pulse_india` (`CDLA-Permissive-2.0`, SHA-256 `ab9ffae8...9827e7`), `india_upi_ecosystem_hf` (`CDLA-Permissive-2.0`, SHA-256 `43666092...4d5f1f`), `mospi_hces_esankhyiki` (`HCES 2023–24`, `261,953` households), `indian_upi_student_survey` (`CC BY 4.0`, `n=3,000`).
 **Scripts:**
 - [`research/experiments/run_moneydata_benchmark.py`](../experiments/run_moneydata_benchmark.py)
 - [`research/experiments/run_phase5_latency_benchmark.py`](../experiments/run_phase5_latency_benchmark.py)
 - [`research/experiments/run_phase6_policy_and_rq_suite.py`](../experiments/run_phase6_policy_and_rq_suite.py)
+- [`research/experiments/run_phase7_p1_forecast_optimizer_eval.py`](../experiments/run_phase7_p1_forecast_optimizer_eval.py)
+- [`research/experiments/run_phase7_p2_lifecycle_benchmark.py`](../experiments/run_phase7_p2_lifecycle_benchmark.py)
 
 ---
 
@@ -23,14 +29,22 @@
 
 ## 2. Quantitative Tables
 
-### 2.1 Forecast Holdout & Pinball Loss (`n=161`, MoneyData GBP)
+### 2.1 Forecast Holdout, Bias, Coverage & Width (`n=161`, MoneyData GBP)
 
-| Model | MAE (GBP) | Cov80 | PB10 | PB50 | PB90 | Mean Pinball |
-|---|---:|---:|---:|---:|---:|---:|
-| `F0_seasonal_naive` | 236.44 | 70.81% | 48.30 | 118.22 | 96.19 | 87.57 |
-| `F1_ewma` | 259.25 | 67.70% | 34.25 | 129.62 | 98.51 | 87.46 |
-| `F2_hist_gbr_quantile` | **186.17** | **80.12%** | **20.97** | **93.09** | 107.11 | **73.72** |
-| `F5_hist_gbr+personal` | 186.82 | 52.80% | 22.33 | 93.41 | 104.98 | 73.57 |
+| Model | MAE (GBP) | RMSE (GBP) | Bias (GBP) | Cov80 | Width (GBP) | Mean Pinball | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `F0_naive` | 312.50 | 502.05 | -0.29 | 62.11% | 360.66 | 119.15 | 0.54 |
+| `F0_seasonal_naive` | 236.44 | 399.90 | -68.68 | 70.81% | 343.32 | 87.58 | 0.54 |
+| `F1_ewma` | 259.25 | 375.69 | +4.25 | 67.70% | 400.60 | 85.15 | 0.86 |
+| `F2_hist_gbr_quantile(q50)` | **186.17** | 371.21 | -161.77 | 80.12% | 366.90 | 73.72 | 34.32 |
+| `F2_hist_gbr_mean_point` *(negative)* | 337.17 | 431.58 | +124.99 | 80.12% | 366.90 | 73.72 | 4.86 |
+| `F2_log1p_hist_gbr` *(negative)* | 196.25 | 384.75 | -180.80 | 80.12% | 366.90 | 73.72 | 4.04 |
+| `Sklearn_GBR_quantile` | 185.87 | 369.28 | -163.05 | 69.57% | 208.23 | 77.32 | 2.02 |
+| `F2_CQR_conformal(val_80)` | **186.17** | 371.21 | -161.77 | **81.37%** | 408.80 | **72.46** | 34.32 |
+| `F5_personal_residual_shift` *(negative)* | 186.82 | **361.31** | -138.88 | 52.80% | 366.80 | 73.57 | 34.32 |
+
+- **Production `ForecastModelStore` lifecycle:** Cold `fit+predict` = `739.52 ms` vs warm cached inference (`n=20`) **`p50 = 14.519 ms`**, **`p95 = 19.788 ms`**.
+- **Learning curve (`n_train` → holdout `n=161`):** `n_train=10` (`200.71 GBP` MAE, `47.83%` Cov80); `n_train=60` (`195.66 GBP` MAE, `89.44%` Cov80); `n_train=300` (`185.36 GBP` MAE, `85.09%` Cov80).
 
 ### 2.2 Policy Comparison Across INR Scenarios (`P0`–`P3`)
 
@@ -45,7 +59,8 @@
 
 ## 3. Verification & Security Summary
 
-- **Automated Test Suite:** `python -m unittest discover -s tests -v` → **32/32 passing** (`0` failures, `0` skipped), covering deterministic accounting (`T-01`–`T-13`), Hinglish categorization + CSV injection defense, data audit gates, FastAPI auth guards, quantile boosting, rolling optimizer fallback, and cross-user isolation.
+- **Automated Test Suite:** `python -m unittest discover -s tests -v` → **62/62 passing** (`0` failures, `0` skipped), covering deterministic accounting (`T-01`–`T-13`), 12 adversarial accounting scenarios (`test_accounting_adversarial.py`), English/Hindi/Hinglish categorization + CSV injection defense, data audit gates, FastAPI fail-closed auth/storage/rate-limit guards, `ForecastModelStore` caching, forecast-connected rolling optimizer (`P0`–`P3`), and cross-user isolation.
+- **Automated CI:** [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs backend unit/security tests (Python 3.11 & 3.12) and frontend `tsc -b && vite build` on push/PR.
 - **Containerized Staging (₹0):** `sewa-finance:phase5` built on `python:3.11-slim` (non-root `sewa` user) and verified live on `/v1/health`, `/v1/budget/current`, `/v1/recommendations/tomorrow`, `/v1/export?format=csv`, and `/v1/account`.
 - **Firestore Security Rules:** [`firestore.rules`](../../firestore.rules) enforces deny-by-default, `isOwner(uid)` isolation, strict integer minor-unit/schema validation, and backend-only writes for `recommendations` and `audit_logs`.
 
@@ -53,7 +68,7 @@
 
 ## 4. Verified Portfolio / Resume Evidence (Only Measured Claims)
 
-- Built **S.E.W.A. Finance**, a CPU-first, zero-cloud-spend personal finance engine in Python (`Decimal`/integer minor-unit accounting, SciPy `SLSQP` rolling optimizer with deterministic fallback, FastAPI + Docker, and Cloud Firestore security rules), verified by **32/32** automated unit and security tests.
+- Built **S.E.W.A. Finance**, a CPU-first, zero-cloud-spend personal finance engine in Python (`Decimal`/integer minor-unit accounting, SciPy `SLSQP` rolling optimizer with deterministic fallback, FastAPI + Docker, and Cloud Firestore security rules), verified by **62/62** automated unit and security tests.
 - Benchmarked `HistGradientBoostingRegressor` quantile models (`q10`/`q50`/`q90`) on `2,556`-day MoneyData holdout (`n=161`), reducing MAE from `236.44` to **`186.17 GBP`** (`80.12%` interval coverage, `73.72 GBP` mean pinball loss) at **`9.481 ms` p95** CPU inference latency and **`1.59 MiB`** peak fit RAM.
 - Delivered `< 25 ms` p95 local HTTP API latency (`24.63 ms` on `/v1/recommendations/tomorrow`) and `0` constraint violations across `P0`–`P3` allocation policies.
 

@@ -108,6 +108,9 @@ class Ledger:
         pending_income = 0
         debt_proceeds = 0
 
+        settled_expenses_by_id: dict[str, int] = {}
+        settled_refunds: list[Transaction] = []
+
         for tx in self._transactions.values():
             if tx.recorded_at > as_of:
                 continue
@@ -126,8 +129,9 @@ class Ledger:
                 earned_income += tx.amount_minor
             elif tx.tx_type == TransactionType.EXPENSE:
                 paid_expenses += tx.amount_minor
+                settled_expenses_by_id[tx.transaction_id] = tx.amount_minor
             elif tx.tx_type == TransactionType.REFUND:
-                eligible_refunds += tx.amount_minor
+                settled_refunds.append(tx)
             elif tx.tx_type == TransactionType.SAVINGS_TRANSFER:
                 earmarked_from_transfers += tx.amount_minor
             elif tx.tx_type == TransactionType.DEBT_PROCEED:
@@ -135,6 +139,21 @@ class Ledger:
             elif tx.tx_type == TransactionType.TRANSFER:
                 # Owned-account transfer: neither income nor spending.
                 pass
+
+        # Refunds are linked reversals, never earned income: require a valid linked expense
+        # and cap cumulative eligible refunds per expense at the original expense amount.
+        refunded_per_tx: dict[str, int] = {}
+        for ref_tx in sorted(settled_refunds, key=lambda t: (t.recorded_at, t.transaction_id)):
+            target_id = ref_tx.linked_ref_id
+            if not target_id or target_id not in settled_expenses_by_id:
+                continue
+            max_refundable = settled_expenses_by_id[target_id]
+            already_refunded = refunded_per_tx.get(target_id, 0)
+            remaining_cap = max(0, max_refundable - already_refunded)
+            applied = min(ref_tx.amount_minor, remaining_cap)
+            if applied > 0:
+                eligible_refunds += applied
+                refunded_per_tx[target_id] = already_refunded + applied
 
         realized_balance = (
             self.period.opening_allocated_minor

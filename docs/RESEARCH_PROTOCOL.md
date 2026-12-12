@@ -1,7 +1,7 @@
 # S.E.W.A. Finance — Research & Dissertation Protocol
 
-**Status:** Draft for IIC Supervisor & Programme Review  
-**Scope:** Proposed methodology only; no experiments run, no literature review completed, no novelty claimed.
+**Status:** Active Research & Engineering Protocol (Phases 0–7 Implemented; Human Study Pending IIC Supervisor & Ethics Approval)  
+**Scope:** Reproducible offline benchmarks completed on `moneydata_mendeley` (`CC BY 4.0`) and synthetic policy scenarios; prospective human study requires formal ethics approval before data collection.
 
 ## 1. Research Questions
 
@@ -35,3 +35,26 @@
 | 4 | Rolling-horizon optimizer and FastAPI/UX integration | Constraint checks, deterministic fallback, user isolation tests |
 | 5 | Cloud staging and controlled pilot (if approved) | Cost/security review, measured p95 latency, consent & deletion tested |
 | 6 | Dissertation experiments, report, portfolio evidence | Supervisor approval, reproducible results, verified metrics only |
+| 7 | Integration, hardening & reproducibility | Fail-closed prod security, ML→optimizer bridge, model cache, adversarial accounting, CI, study protocol |
+
+## 5. Chronological & Unseen-User Validation Protocols
+
+1. **Single-Account Chronological Validation (Active):**
+   - Strictly causal temporal splits (`70%` train / `15%` validation / `15%` untouched holdout) using `rolling_origin_cutoffs` (`min_history >= 28` days), where features at day `t` only observe `effective_at <= t` and `recorded_at <= t`.
+   - Always report MAE, RMSE, Bias (`predicted - actual`), 80% empirical coverage (`Cov80`), mean 80% interval width (`Width`), and quantile pinball loss (`PB10`, `PB50`, `PB90`).
+2. **Multi-User Unseen-User + Chronological Validation (Required Before Claiming `IN` / `US` Generalization):**
+   - When an audited multi-user longitudinal dataset becomes available, evaluate using **Group-Temporal Splits**: hold out `>= 20%` of **unseen users** (`GroupKFold` by `uid`) *and* enforce chronological cutoffs within seen-user adaptation folds (`F5` / CQR).
+   - Never pool nominal currencies (`INR`, `USD`, `GBP`); normalize by user scale only for cross-user pooling and evaluate in native minor units.
+
+## 6. Proposed Consent-Based User-Study Protocol (For IIC Supervisor & Ethics Review)
+
+1. **Objective & Separation from Simulation:**
+   - Offline replay verifies **constraint satisfaction** (`0` violations) and **forecast accuracy**, NOT behavioural savings improvement. A prospective pilot is required to test whether `P2`/`P3` recommendations help consenting participants stay within discretionary limits better than `P0` equal caps.
+2. **Eligibility, Non-Coercion & Informed Consent:**
+   - Voluntary adult participants (`>= 18` years); participation must never affect academic grading, union membership, or access to basic budgeting tools.
+   - Explicit opt-in via `POST /v1/consent` (`consent_version`, `research_sharing_granted`), revocable at any time without penalty.
+3. **Privacy, Data Minimization & Deletion:**
+   - Replace `uid` with a salted pseudonymous research ID; strip free-text merchant descriptions, emails, and raw balances from research exports and AI prompts.
+   - Honour `DELETE /v1/account` for complete purge of user records, audit logs, and cached ML artifacts (`ForecastModelStore.invalidate`).
+4. **Study Design & Primary Endpoints:**
+   - 4–8 week randomized or stepped-wedge comparison (`P0_equal` control vs `P3_uncertainty_opt` treatment) with pre-registered primary outcomes: (a) period-end savings-target attainment (`>= 20%` where feasible), (b) essential-expense protection rate, and (c) participant-reported usability and stress.

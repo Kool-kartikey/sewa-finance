@@ -97,6 +97,7 @@ class BudgetPeriod:
     emergency_reserve_minor: int = 0
     future_variable_essentials_minor: int | None = None
     state_version: int = 1
+    savings_rate_override_confirmed: bool = False
 
     def __post_init__(self) -> None:
         if self.period_end < self.period_start:
@@ -118,6 +119,10 @@ class BudgetPeriod:
                 raise ValidationError("future_variable_essentials_minor cannot be negative.")
         if not (Decimal("0") <= self.savings_rate <= Decimal("1")):
             raise ValidationError("savings_rate must be between 0 and 1.")
+        if self.savings_rate < Decimal("0.20") and not self.savings_rate_override_confirmed:
+            raise ValidationError(
+                "Baseline savings_rate must be >= 0.20 unless savings_rate_override_confirmed is True."
+            )
         object.__setattr__(self, "currency", normalize_currency(self.currency))
 
 

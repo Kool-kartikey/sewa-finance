@@ -11,6 +11,7 @@ sys.path.insert(0, str(SRC_DIR))
 sys.path.insert(0, str(TESTS_DIR))
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from fixtures.scenarios import ist_dt
 
@@ -112,6 +113,75 @@ class TestApiSecurityAndIntegration(unittest.TestCase):
         deleted = self.api.handle("DELETE", "/v1/account", self.h_alice)
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(self.api.handle("GET", "/v1/budget/current", self.h_alice).status_code, 404)
+        self.assertEqual(self.api._repo.list_audit_logs("alice"), [])
+
+    def test_concurrent_idempotent_submissions_and_conflict(self) -> None:
+        self.api.handle(
+            "PUT",
+            "/v1/budget/current",
+            self.h_alice,
+            {
+                "period_start": "2026-11-01",
+                "period_end": "2026-11-30",
+                "initial_declared_income_minor": 1000000,
+                "future_variable_essentials_minor": 100000,
+            },
+        )
+
+        def submit(idx: int):
+            return self.api.handle(
+                "POST",
+                "/v1/transactions",
+                self.h_alice,
+                {
+                    "transaction_id": f"tx_concurrent_{idx}",
+                    "effective_at": ist_dt(2026, 11, 2, 10).isoformat(),
+                    "tx_type": "expense",
+                    "amount_minor": 25000,
+                    "idempotency_key": "shared-idem-key",
+                    "description": "Groceries",
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(submit, range(8)))
+
+        created_count = sum(1 for r in results if r.status_code == 201 and not r.body["deduplicated"])
+        dedup_count = sum(1 for r in results if r.status_code == 200 and r.body["deduplicated"])
+        self.assertEqual(created_count, 1)
+        self.assertEqual(dedup_count, 7)
+
+        stored_txs = self.api.handle("GET", "/v1/transactions", self.h_alice).body["transactions"]
+        self.assertEqual(len(stored_txs), 1)
+
+        # Conflicting payload with the same idempotency_key must return 409 Conflict
+        conflict = self.api.handle(
+            "POST",
+            "/v1/transactions",
+            self.h_alice,
+            {
+                "transaction_id": "tx_concurrent_other",
+                "effective_at": ist_dt(2026, 11, 2, 10).isoformat(),
+                "tx_type": "expense",
+                "amount_minor": 99999,
+                "idempotency_key": "shared-idem-key",
+                "description": "Tampered",
+            },
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+    def test_dockerfile_and_firestore_rules_production_hardening(self) -> None:
+        root = TESTS_DIR.parent
+        dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("SEWA_ENV=production", dockerfile)
+        self.assertIn("SEWA_AUTH_MODE=firebase", dockerfile)
+        self.assertIn("SEWA_STORAGE_MODE=firestore", dockerfile)
+        self.assertNotIn("SEWA_AUTH_MODE=dev", dockerfile)
+
+        rules = (root / "firestore.rules").read_text(encoding="utf-8")
+        self.assertIn("savings_transfer", rules)
+        self.assertIn("debt_proceed", rules)
+        self.assertIn("match /idempotency/{keyId}", rules)
 
 
 if __name__ == "__main__":

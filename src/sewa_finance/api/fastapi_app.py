@@ -1,11 +1,26 @@
 """FastAPI adapter for the framework-independent SewaApiService."""
 
+import hashlib
+import json
 import os
+import threading
+import time
+from collections import deque
 from typing import Any, Optional
 
 from sewa_finance.api.firebase_init import ensure_firebase_app
 from sewa_finance.api.repository import FirestoreSewaRepository, InMemorySewaRepository, SewaRepository
 from sewa_finance.api.service import AuthError, SewaApiService, TokenVerifier
+
+_VALID_ENVS = frozenset({"development", "test", "staging", "production"})
+
+
+def get_sewa_env() -> str:
+    """Return validated SEWA_ENV, failing closed on unrecognized values."""
+    env = os.environ.get("SEWA_ENV", "development").strip().lower()
+    if env not in _VALID_ENVS:
+        raise RuntimeError(f"Unsupported SEWA_ENV: {env!r}")
+    return env
 
 
 class DevTokenVerifier:
@@ -39,7 +54,7 @@ class FirebaseTokenVerifier:
 
     def verify_token(self, token: str) -> str:
         try:
-            decoded = self._fb_auth.verify_id_token(token)
+            decoded = self._fb_auth.verify_id_token(token, check_revoked=True)
             uid = str(decoded.get("uid", "")).strip()
             if not uid:
                 raise AuthError("Token missing uid claim.")
@@ -51,20 +66,32 @@ class FirebaseTokenVerifier:
 
 
 def build_default_verifier() -> TokenVerifier:
-    """Select token verifier from SEWA_AUTH_MODE (defaults to dev in local)."""
-    mode = os.environ.get("SEWA_AUTH_MODE", "dev").strip().lower()
+    """Select token verifier from SEWA_AUTH_MODE, failing closed in production."""
+    env = get_sewa_env()
+    raw_mode = os.environ.get("SEWA_AUTH_MODE")
+    if env == "production":
+        if raw_mode is None or raw_mode.strip().lower() != "firebase":
+            raise RuntimeError("Production requires explicit SEWA_AUTH_MODE=firebase.")
+        return FirebaseTokenVerifier()
+
+    mode = (raw_mode or "dev").strip().lower()
     if mode == "firebase":
         return FirebaseTokenVerifier()
     if mode == "dev":
-        if os.environ.get("SEWA_ENV", "development").strip().lower() == "production":
-            raise RuntimeError("DevTokenVerifier cannot be used when SEWA_ENV=production.")
         return DevTokenVerifier()
     raise RuntimeError(f"Unsupported SEWA_AUTH_MODE: {mode!r}")
 
 
 def build_default_repository() -> SewaRepository:
-    """Select persistence backend from SEWA_STORAGE_MODE (defaults to memory in local)."""
-    mode = os.environ.get("SEWA_STORAGE_MODE", "memory").strip().lower()
+    """Select persistence backend from SEWA_STORAGE_MODE, failing closed in production."""
+    env = get_sewa_env()
+    raw_mode = os.environ.get("SEWA_STORAGE_MODE")
+    if env == "production":
+        if raw_mode is None or raw_mode.strip().lower() != "firestore":
+            raise RuntimeError("Production requires explicit SEWA_STORAGE_MODE=firestore.")
+        return FirestoreSewaRepository()
+
+    mode = (raw_mode or "memory").strip().lower()
     if mode == "firestore":
         return FirestoreSewaRepository()
     if mode == "memory":
@@ -72,7 +99,52 @@ def build_default_repository() -> SewaRepository:
     raise RuntimeError(f"Unsupported SEWA_STORAGE_MODE: {mode!r}")
 
 
-def create_app(service: Optional[SewaApiService] = None) -> Any:
+class SlidingWindowRateLimiter:
+    """Thread-safe in-memory per-client sliding-window rate limiter."""
+
+    def __init__(self, max_requests: int = 120, window_seconds: float = 60.0) -> None:
+        if max_requests <= 0 or window_seconds <= 0:
+            raise ValueError("max_requests and window_seconds must be positive.")
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, now: float | None = None) -> tuple[bool, int]:
+        ts = time.monotonic() if now is None else now
+        cutoff = ts - self.window_seconds
+        with self._lock:
+            q = self._hits.setdefault(key, deque())
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= self.max_requests:
+                retry_after = max(1, int(self.window_seconds - (ts - q[0])) + 1)
+                return False, retry_after
+            q.append(ts)
+            if len(self._hits) > 4096:
+                stale = [k for k, vals in self._hits.items() if not vals or vals[-1] <= cutoff]
+                for k in stale:
+                    self._hits.pop(k, None)
+            return True, 0
+
+
+def build_default_rate_limiter() -> SlidingWindowRateLimiter:
+    """Configure API rate limiter from SEWA_RATE_LIMIT_PER_MIN."""
+    env = get_sewa_env()
+    raw = os.environ.get("SEWA_RATE_LIMIT_PER_MIN", "120").strip()
+    try:
+        limit = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid SEWA_RATE_LIMIT_PER_MIN: {raw!r}") from exc
+    if limit <= 0:
+        raise RuntimeError(f"SEWA_RATE_LIMIT_PER_MIN must be > 0 (got {limit}) in {env}.")
+    return SlidingWindowRateLimiter(max_requests=limit, window_seconds=60.0)
+
+
+def create_app(
+    service: Optional[SewaApiService] = None,
+    rate_limiter: Optional[SlidingWindowRateLimiter] = None,
+) -> Any:
     """Create a FastAPI application wrapping SewaApiService."""
     try:
         from fastapi import FastAPI, Query, Request
@@ -84,6 +156,7 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
         ) from exc
 
     svc = service or SewaApiService(build_default_verifier(), repository=build_default_repository())
+    limiter = rate_limiter or build_default_rate_limiter()
     app = FastAPI(title="S.E.W.A. Finance API", version="1.0.0")
 
     cors_raw = os.environ.get(
@@ -100,6 +173,14 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
             allow_headers=["Authorization", "Content-Type"],
         )
 
+    def _rate_limit_key(request: Request) -> str:
+        host = request.client.host if request.client else "unknown"
+        auth = request.headers.get("authorization", "")
+        if auth.startswith("Bearer "):
+            tok_hash = hashlib.sha256(auth[7:].encode("utf-8")).hexdigest()[:16]
+            return f"{host}:{tok_hash}"
+        return f"{host}:anon"
+
     async def _dispatch(
         request: Request,
         method: str,
@@ -107,11 +188,25 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
         payload: Optional[dict[str, Any]] = None,
         force_model_outage: bool = False,
     ) -> Response:
+        if path != "/v1/health":
+            allowed, retry_after = limiter.allow(_rate_limit_key(request))
+            if not allowed:
+                return JSONResponse(
+                    content={"error": "rate_limit_exceeded"},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
         headers = {k: v for k, v in request.headers.items()}
         if payload is None and method in {"POST", "PUT", "PATCH"}:
             raw = await request.body()
             if raw:
-                payload = await request.json()
+                try:
+                    parsed = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    return JSONResponse(content={"error": "invalid_json"}, status_code=400)
+                if not isinstance(parsed, dict):
+                    return JSONResponse(content={"error": "invalid_json_object"}, status_code=400)
+                payload = parsed
         res = svc.handle(
             method=method,
             path=path,
@@ -126,6 +221,22 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
     @app.get("/v1/health")
     async def health(request: Request) -> Response:
         return await _dispatch(request, "GET", "/v1/health")
+
+    @app.get("/v1/profile")
+    async def get_profile(request: Request) -> Response:
+        return await _dispatch(request, "GET", "/v1/profile")
+
+    @app.put("/v1/profile")
+    async def put_profile(request: Request) -> Response:
+        return await _dispatch(request, "PUT", "/v1/profile")
+
+    @app.post("/v1/categorize/suggest")
+    async def suggest_category(request: Request) -> Response:
+        return await _dispatch(request, "POST", "/v1/categorize/suggest")
+
+    @app.post("/v1/categorize/overrides")
+    async def save_category_override(request: Request) -> Response:
+        return await _dispatch(request, "POST", "/v1/categorize/overrides")
 
     @app.put("/v1/budget/current")
     async def put_budget(request: Request) -> Response:
@@ -159,9 +270,28 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
     async def get_obligations(request: Request) -> Response:
         return await _dispatch(request, "GET", "/v1/obligations")
 
+    @app.patch("/v1/obligations/{ob_id}")
+    async def patch_obligation(ob_id: str, request: Request) -> Response:
+        return await _dispatch(request, "PATCH", f"/v1/obligations/{ob_id}")
+
+    @app.post("/v1/reconcile")
+    async def post_reconcile(request: Request) -> Response:
+        return await _dispatch(request, "POST", "/v1/reconcile")
+
     @app.get("/v1/recommendations/tomorrow")
-    async def get_recommendation(request: Request) -> Response:
-        return await _dispatch(request, "GET", "/v1/recommendations/tomorrow")
+    async def get_recommendation(
+        request: Request,
+        policy: Optional[str] = Query(default=None),
+        force_model_outage: bool = Query(default=False),
+    ) -> Response:
+        payload = {"policy": policy} if policy is not None else None
+        return await _dispatch(
+            request,
+            "GET",
+            "/v1/recommendations/tomorrow",
+            payload=payload,
+            force_model_outage=force_model_outage,
+        )
 
     @app.get("/v1/forecasts")
     async def get_forecasts(
@@ -180,6 +310,10 @@ def create_app(service: Optional[SewaApiService] = None) -> Any:
     @app.post("/v1/consent")
     async def post_consent(request: Request) -> Response:
         return await _dispatch(request, "POST", "/v1/consent")
+
+    @app.post("/v1/days/confirm-zero")
+    async def post_confirm_zero_day(request: Request) -> Response:
+        return await _dispatch(request, "POST", "/v1/days/confirm-zero")
 
     @app.delete("/v1/account")
     async def delete_account(request: Request) -> Response:

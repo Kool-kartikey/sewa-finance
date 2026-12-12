@@ -104,6 +104,16 @@ export class SewaApiClient {
     return this.request("POST", "/v1/transactions", payload);
   }
 
+  suggestCategory(description: string): Promise<{
+    category_id: string;
+    confidence: string;
+    abstained: boolean;
+    matched_rule: string | null;
+    regional_subcategories: string[];
+  }> {
+    return this.request("POST", "/v1/categorize/suggest", { description });
+  }
+
   reverseTransaction(txId: string): Promise<{ transaction_id: string; status: string }> {
     return this.request("DELETE", `/v1/transactions/${encodeURIComponent(txId)}`);
   }

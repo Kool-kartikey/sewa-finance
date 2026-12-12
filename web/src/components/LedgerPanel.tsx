@@ -12,13 +12,24 @@ import type {
 import { InfoTip } from "./InfoTip";
 
 const QUICK_CATEGORIES = [
-  { id: "groceries", essential: true },
-  { id: "medical", essential: true },
-  { id: "utilities", essential: true },
+  { id: "food_groceries", essential: true },
+  { id: "health_insurance", essential: true },
+  { id: "housing_utilities", essential: true },
   { id: "transport", essential: false },
-  { id: "education", essential: false },
-  { id: "dining", essential: false },
+  { id: "education_work", essential: false },
+  { id: "shopping_leisure", essential: false },
+  { id: "debt_obligations", essential: true },
+  { id: "other_unknown", essential: false },
 ];
+
+function formatLocalNoonIso(isoDate: string): string {
+  const offsetMin = -new Date().getTimezoneOffset();
+  const sign = offsetMin >= 0 ? "+" : "-";
+  const absMin = Math.abs(offsetMin);
+  const hh = String(Math.floor(absMin / 60)).padStart(2, "0");
+  const mm = String(absMin % 60).padStart(2, "0");
+  return `${isoDate}T12:00:00${sign}${hh}:${mm}`;
+}
 
 interface LedgerPanelProps {
   currency: string;
@@ -44,7 +55,7 @@ export function LedgerPanel({
 
   const [txType, setTxType] = useState<TxType>("expense");
   const [txAmount, setTxAmount] = useState("");
-  const [txCategory, setTxCategory] = useState("groceries");
+  const [txCategory, setTxCategory] = useState("food_groceries");
   const [txEssential, setTxEssential] = useState(false);
   const [txDate, setTxDate] = useState(today);
   const [txDesc, setTxDesc] = useState("");
@@ -70,7 +81,7 @@ export function LedgerPanel({
       const id = `tx-${crypto.randomUUID().slice(0, 8)}`;
       await onAddTransaction({
         transaction_id: id,
-        effective_at: `${txDate}T12:00:00+05:30`,
+        effective_at: formatLocalNoonIso(txDate),
         tx_type: txType,
         status: "settled",
         amount_minor: minor,

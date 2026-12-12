@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 
@@ -38,6 +39,60 @@ class RollingPlanResult:
     next_day_cap_minor: int
     used_fallback: bool
     optimizer_status: str
+
+
+def build_safe_target_profile(
+    raw_profile_minor: list[int] | tuple[int, ...] | None,
+    free_budget_minor: int,
+    remaining_days: int,
+    max_day_multiplier: float = 1.75,
+) -> tuple[int, ...]:
+    """Convert raw causal spend predictions into a budget-safe daily allocation profile.
+
+    - Falls back to uniform ``equal_cap`` if missing, wrong length, or all-zero.
+    - Scales predicted shares proportionally to ``free_budget_minor`` so neither excessive
+      nor ultra-low historical spend is blindly echoed as the affordable cap.
+    - Clamps per-day targets to ``max_day_multiplier * equal_cap`` so outlier spikes
+      cannot starve remaining days, while preserving ``sum(targets) <= free_budget_minor``.
+    """
+    if remaining_days <= 0:
+        return ()
+    equal_cap = floor_div(max(0, free_budget_minor), remaining_days)
+    if (
+        raw_profile_minor is None
+        or len(raw_profile_minor) != remaining_days
+        or free_budget_minor <= 0
+    ):
+        return tuple([equal_cap] * remaining_days)
+
+    nonneg = [max(0, int(v)) for v in raw_profile_minor]
+    raw_total = sum(nonneg)
+    if raw_total <= 0:
+        return tuple([equal_cap] * remaining_days)
+
+    # Normalize predicted pattern to allocate the affordable free_budget_minor,
+    # while bounding individual days at spike_cap.
+    spike_cap = max(equal_cap, int(round(max_day_multiplier * equal_cap))) if equal_cap > 0 else free_budget_minor
+    scaled = [min(spike_cap, max(0, int(math.floor((v / raw_total) * free_budget_minor)))) for v in nonneg]
+    scaled_total = sum(scaled)
+    if scaled_total <= 0:
+        return tuple([equal_cap] * remaining_days)
+    if scaled_total > free_budget_minor:
+        shrink = free_budget_minor / float(scaled_total)
+        scaled = [max(0, int(math.floor(v * shrink))) for v in scaled]
+    return tuple(scaled)
+
+
+def compute_bounded_uncertainty_buffer(
+    uncertainty_spread_minor: int,
+    free_budget_minor: int,
+    max_fraction: float = 0.25,
+) -> int:
+    """Bound forecast-derived uncertainty reserve so P3 stays conservative without wiping feasibility."""
+    if uncertainty_spread_minor <= 0 or free_budget_minor <= 0 or max_fraction <= 0.0:
+        return 0
+    max_buf = int(math.floor(free_budget_minor * max_fraction))
+    return max(0, min(int(uncertainty_spread_minor), max_buf))
 
 
 def _project_integer_caps(raw_caps: np.ndarray, budget_minor: int) -> tuple[int, ...]:
@@ -100,7 +155,8 @@ def optimize_rolling_horizon(
         )
 
     if target_profile_minor is not None and len(target_profile_minor) == n:
-        targets = np.asarray([max(0, t) for t in target_profile_minor], dtype=float)
+        safe_targets = build_safe_target_profile(target_profile_minor, free_budget, n)
+        targets = np.asarray(safe_targets, dtype=float)
     else:
         targets = np.full(n, float(equal_cap), dtype=float)
 

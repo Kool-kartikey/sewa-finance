@@ -56,7 +56,7 @@ Every external dataset is tracked in [`data/manifests/sources.csv`](data/manifes
 ## Local Development & Verification
 
 ```bash
-# Run backend unit & security tests (40 tests)
+# Run backend unit & security tests (62 tests)
 python -m unittest discover -s tests -q
 
 # Build frontend
@@ -73,6 +73,7 @@ uvicorn sewa_finance.api.fastapi_app:create_app --factory --port 8000
 
 ```text
 sewa-finance/
+  .github/workflows/    # Automated CI for backend tests and frontend build
   src/sewa_finance/     # Domain, ledger, budget, optimizer, forecast, data_audit, API
   web/                  # React + Vite + TypeScript frontend (Firebase Hosting)
   tests/                # Unit, security, and fixture tests

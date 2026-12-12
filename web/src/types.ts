@@ -33,6 +33,7 @@ export interface BudgetPutPayload {
   currency: string;
   opening_allocated_minor: number;
   savings_rate: string;
+  savings_rate_override_confirmed?: boolean;
   emergency_reserve_minor: number;
   future_variable_essentials_minor: number;
   state_version: number;

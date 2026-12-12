@@ -173,11 +173,13 @@ class TestRepositoryPersistence(unittest.TestCase):
         self.assertEqual(exp.status_code, 200)
         self.assertIn("'=SUM(A1:A2)", exp.body)
 
-        # Account deletion removes Alice's persisted data completely
+        # Account deletion removes Alice's persisted data completely (including audit logs & idempotency)
         del_res = svc2.handle("DELETE", "/v1/account", h_alice)
         self.assertEqual(del_res.status_code, 200)
         self.assertEqual(svc2.handle("GET", "/v1/budget/current", h_alice).status_code, 404)
         self.assertEqual(svc2.handle("GET", "/v1/transactions", h_alice).body["transactions"], [])
+        self.assertEqual(FirestoreSewaRepository(fake_db).list_audit_logs("alice"), [])
+        self.assertEqual(fake_db._store, {})
 
     def test_unsupported_storage_mode_rejected(self) -> None:
         with mock.patch.dict(os.environ, {"SEWA_STORAGE_MODE": "sqlite_invalid"}):

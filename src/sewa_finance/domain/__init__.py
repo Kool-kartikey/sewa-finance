@@ -20,6 +20,13 @@ from sewa_finance.domain.models import (
     UserProfile,
 )
 from sewa_finance.domain.money import Money, ceil_multiply, floor_div
+from sewa_finance.domain.regions import (
+    REGIONAL_SUBCATEGORIES,
+    RegionConfig,
+    get_regional_subcategories,
+    list_supported_regions,
+    resolve_region_config,
+)
 
 __all__ = [
     "BalanceSnapshot",
@@ -30,6 +37,8 @@ __all__ = [
     "Obligation",
     "ObligationStatus",
     "PlanStatus",
+    "REGIONAL_SUBCATEGORIES",
+    "RegionConfig",
     "RegionSupportStatus",
     "SewaFinanceError",
     "Transaction",
@@ -40,4 +49,7 @@ __all__ = [
     "ValidationError",
     "ceil_multiply",
     "floor_div",
+    "get_regional_subcategories",
+    "list_supported_regions",
+    "resolve_region_config",
 ]

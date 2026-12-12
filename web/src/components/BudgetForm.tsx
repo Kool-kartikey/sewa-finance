@@ -90,6 +90,7 @@ export function BudgetForm({ budget, onSave }: BudgetFormProps) {
         currency,
         opening_allocated_minor: openingMinor,
         savings_rate: (pct / 100).toFixed(2),
+        savings_rate_override_confirmed: pct < 20,
         emergency_reserve_minor: reserveMinor,
         future_variable_essentials_minor: essentialsMinor,
         state_version: (budget?.state_version ?? 0) + 1,

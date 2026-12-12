@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import threading
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -11,22 +13,40 @@ from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from sewa_finance.api.repository import InMemorySewaRepository, SewaRepository
+from sewa_finance.budget.engine import recommend_daily_cap
 from sewa_finance.categorize.csv_safe import sanitize_csv_cell
+from sewa_finance.categorize.rules import UNIVERSAL_CATEGORIES, RuleCategorizer
 from sewa_finance.domain.exceptions import CurrencyMismatchError, ValidationError
 from sewa_finance.domain.models import (
+    BalanceSnapshot,
     BudgetPeriod,
     Obligation,
     ObligationStatus,
+    PlanStatus,
     RegionSupportStatus,
     Transaction,
     TransactionStatus,
     TransactionType,
     UserProfile,
 )
-from sewa_finance.forecast.boosting import forecast_next_day
-from sewa_finance.forecast.features import build_daily_series
+from sewa_finance.domain.regions import get_regional_subcategories, resolve_region_config
+from sewa_finance.forecast.baselines import EwmaBaselineForecaster
+from sewa_finance.forecast.boosting import ForecastHorizonProfile, forecast_horizon_profile, forecast_next_day
+from sewa_finance.forecast.features import DailyObservation, build_daily_series
+from sewa_finance.forecast.lifecycle import ForecastModelStore
 from sewa_finance.ledger.engine import Ledger
-from sewa_finance.optimizer.rolling import OptimizerPolicy, optimize_rolling_horizon
+from sewa_finance.optimizer.rolling import (
+    OptimizerPolicy,
+    compute_bounded_uncertainty_buffer,
+    optimize_rolling_horizon,
+)
+
+
+def _require_strict_int(value: object, field_name: str) -> int:
+    """Reject booleans, floats, and non-integer strings before converting to int."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{field_name} must be an integer minor-unit amount.")
+    return value
 
 
 class AuthError(Exception):
@@ -66,9 +86,23 @@ class SewaApiService:
         self,
         token_verifier: TokenVerifier,
         repository: SewaRepository | None = None,
+        model_store: ForecastModelStore | None = None,
     ) -> None:
         self._verifier = token_verifier
         self._repo: SewaRepository = repository or InMemorySewaRepository()
+        self._model_store = model_store or ForecastModelStore(
+            cache_dir=os.environ.get("SEWA_MODEL_CACHE_DIR") or None
+        )
+        self._locks_guard = threading.Lock()
+        self._user_locks: dict[str, threading.RLock] = {}
+
+    def _lock_for(self, uid: str) -> threading.RLock:
+        with self._locks_guard:
+            lock = self._user_locks.get(uid)
+            if lock is None:
+                lock = threading.RLock()
+                self._user_locks[uid] = lock
+            return lock
 
     @property
     def _audit_log(self) -> list[dict[str, str | int]]:
@@ -102,7 +136,7 @@ class SewaApiService:
         return ledger
 
     def _authenticate(self, headers: dict[str, str]) -> str:
-        auth = headers.get("Authorization") or headers.get("authorization") or ""
+        auth = next((v for k, v in headers.items() if k.lower() == "authorization"), "")
         if not auth.startswith("Bearer "):
             raise AuthError("Missing or malformed Bearer token.")
         token = auth[len("Bearer "):].strip()
@@ -136,65 +170,201 @@ class SewaApiService:
             return ApiResponse(401, {"error": "unauthorized", "detail": str(exc)})
 
         try:
-            if path == "/v1/budget/current":
-                if m == "PUT":
-                    return self._put_budget(uid, body)
-                if m == "GET":
-                    return self._get_budget(uid)
-
-            if path == "/v1/transactions":
-                if m == "POST":
-                    return self._post_transaction(uid, body)
-                if m == "GET":
-                    return self._get_transactions(uid)
-
-            if path.startswith("/v1/transactions/"):
-                tx_id = path.split("/v1/transactions/", 1)[1]
-                if m == "PATCH":
-                    return self._patch_transaction(uid, tx_id, body)
-                if m == "DELETE":
-                    return self._delete_transaction(uid, tx_id)
-
-            if path == "/v1/obligations":
-                if m == "POST":
-                    return self._post_obligation(uid, body)
-                if m == "GET":
-                    return self._get_obligations(uid)
-
-            if m == "GET" and path == "/v1/recommendations/tomorrow":
-                return self._get_recommendation(uid, as_of=as_of)
-
-            if m == "GET" and path == "/v1/forecasts":
-                return self._get_forecasts(uid, as_of=as_of, force_model_outage=force_model_outage)
-
-            if m == "GET" and path == "/v1/export":
-                fmt = str(body.get("format", "json")).lower()
-                return self._export_user_data(uid, fmt=fmt)
-
-            if m == "POST" and path == "/v1/consent":
-                return self._post_consent(uid, body)
-
-            if m == "DELETE" and path == "/v1/account":
-                return self._delete_account(uid)
-
-            return ApiResponse(404, {"error": "not_found"})
+            with self._lock_for(uid):
+                return self._dispatch_authenticated(
+                    uid=uid,
+                    m=m,
+                    path=path,
+                    body=body,
+                    as_of=as_of,
+                    force_model_outage=force_model_outage,
+                )
         except (ValidationError, CurrencyMismatchError, ValueError, KeyError) as exc:
             self._audit(uid, f"{m} {path}", 400)
             return ApiResponse(400, {"error": "invalid_input", "detail": str(exc)})
 
+    def _dispatch_authenticated(
+        self,
+        uid: str,
+        m: str,
+        path: str,
+        body: dict,
+        as_of: datetime | None,
+        force_model_outage: bool,
+    ) -> ApiResponse:
+        if path == "/v1/profile":
+            if m == "GET":
+                return self._get_profile(uid)
+            if m == "PUT":
+                return self._put_profile(uid, body)
+
+        if m == "POST" and path == "/v1/categorize/suggest":
+            return self._post_categorize_suggest(uid, body)
+
+        if m == "POST" and path == "/v1/categorize/overrides":
+            return self._post_categorize_override(uid, body)
+
+        if path == "/v1/budget/current":
+            if m == "PUT":
+                return self._put_budget(uid, body)
+            if m == "GET":
+                return self._get_budget(uid)
+
+        if path == "/v1/transactions":
+            if m == "POST":
+                return self._post_transaction(uid, body)
+            if m == "GET":
+                return self._get_transactions(uid)
+
+        if path.startswith("/v1/transactions/"):
+            tx_id = path.split("/v1/transactions/", 1)[1]
+            if m == "PATCH":
+                return self._patch_transaction(uid, tx_id, body)
+            if m == "DELETE":
+                return self._delete_transaction(uid, tx_id)
+
+        if path == "/v1/obligations":
+            if m == "POST":
+                return self._post_obligation(uid, body)
+            if m == "GET":
+                return self._get_obligations(uid)
+
+        if path.startswith("/v1/obligations/"):
+            ob_id = path.split("/v1/obligations/", 1)[1]
+            if m == "PATCH":
+                return self._patch_obligation(uid, ob_id, body)
+
+        if m == "POST" and path == "/v1/reconcile":
+            return self._post_reconcile(uid, body)
+
+        if m == "GET" and path == "/v1/recommendations/tomorrow":
+            policy_raw = body.get("policy")
+            return self._get_recommendation(
+                uid,
+                as_of=as_of,
+                force_model_outage=force_model_outage,
+                policy_name=str(policy_raw) if policy_raw is not None else None,
+            )
+
+        if m == "GET" and path == "/v1/forecasts":
+            return self._get_forecasts(uid, as_of=as_of, force_model_outage=force_model_outage)
+
+        if m == "GET" and path == "/v1/export":
+            fmt = str(body.get("format", "json")).lower()
+            return self._export_user_data(uid, fmt=fmt)
+
+        if m == "POST" and path == "/v1/consent":
+            return self._post_consent(uid, body)
+
+        if m == "POST" and path == "/v1/days/confirm-zero":
+            return self._post_confirm_zero_day(uid, body)
+
+        if m == "DELETE" and path == "/v1/account":
+            return self._delete_account(uid)
+
+        return ApiResponse(404, {"error": "not_found"})
+
     def _get_or_init_user(self, uid: str) -> UserProfile:
         user = self._repo.get_user(uid)
         if user is None:
+            default_region = os.environ.get("SEWA_DEFAULT_REGION", "IN").strip() or "IN"
+            default_curr = os.environ.get("SEWA_DEFAULT_CURRENCY") or None
+            default_tz = os.environ.get("SEWA_DEFAULT_TIMEZONE") or None
+            cfg, curr, tz_name, locale = resolve_region_config(
+                default_region,
+                currency=default_curr,
+                timezone=default_tz,
+            )
             user = UserProfile(
                 uid=uid,
-                country="IN",
-                locale="en-IN",
-                currency="INR",
-                timezone="Asia/Kolkata",
-                region_support_status=RegionSupportStatus.BASELINE_ONLY,
+                country=cfg.region_code,
+                locale=locale,
+                currency=curr,
+                timezone=tz_name,
+                region_support_status=cfg.support_status,
             )
             self._repo.save_user(user)
         return user
+
+    def _get_profile(self, uid: str) -> ApiResponse:
+        user = self._get_or_init_user(uid)
+        self._audit(uid, "GET /v1/profile", 200)
+        return ApiResponse(
+            200,
+            {
+                "uid": user.uid,
+                "country": user.country,
+                "locale": user.locale,
+                "currency": user.currency,
+                "timezone": user.timezone,
+                "region_support_status": user.region_support_status.value,
+                "ml_validated": user.region_support_status == RegionSupportStatus.VALIDATED,
+            },
+        )
+
+    def _put_profile(self, uid: str, body: dict) -> ApiResponse:
+        cfg, curr, tz_name, locale = resolve_region_config(
+            str(body["country"]),
+            currency=str(body["currency"]) if body.get("currency") else None,
+            timezone=str(body["timezone"]) if body.get("timezone") else None,
+            locale=str(body["locale"]) if body.get("locale") else None,
+        )
+        user = UserProfile(
+            uid=uid,
+            country=cfg.region_code,
+            locale=locale,
+            currency=curr,
+            timezone=tz_name,
+            region_support_status=cfg.support_status,
+        )
+        self._repo.save_user(user)
+        self._audit(uid, "PUT /v1/profile", 200)
+        return ApiResponse(
+            200,
+            {
+                "uid": user.uid,
+                "country": user.country,
+                "locale": user.locale,
+                "currency": user.currency,
+                "timezone": user.timezone,
+                "region_support_status": user.region_support_status.value,
+                "ml_validated": user.region_support_status == RegionSupportStatus.VALIDATED,
+            },
+        )
+
+    def _categorizer_for(self, uid: str) -> RuleCategorizer:
+        return RuleCategorizer(user_overrides=self._repo.get_category_overrides(uid))
+
+    def _post_categorize_suggest(self, uid: str, body: dict) -> ApiResponse:
+        user = self._get_or_init_user(uid)
+        desc = str(body.get("description", ""))
+        pred = self._categorizer_for(uid).predict(desc)
+        subcats = list(get_regional_subcategories(user.country, pred.category_id))
+        return ApiResponse(
+            200,
+            {
+                "category_id": pred.category_id,
+                "confidence": str(pred.confidence),
+                "abstained": pred.abstained,
+                "matched_rule": pred.matched_rule,
+                "regional_subcategories": subcats,
+                "country": user.country,
+            },
+        )
+
+    def _post_categorize_override(self, uid: str, body: dict) -> ApiResponse:
+        desc = str(body.get("description", "")).strip()
+        cat_id = str(body.get("category_id", "")).strip()
+        if not desc:
+            raise ValidationError("description must be non-empty to save a category override.")
+        if cat_id not in UNIVERSAL_CATEGORIES:
+            raise ValidationError(f"Unknown universal category_id: {cat_id!r}")
+        cat = self._categorizer_for(uid)
+        cat.add_override(desc, cat_id)
+        for norm_pat, mapped_cat in cat._overrides.items():
+            self._repo.save_category_override(uid, norm_pat, mapped_cat)
+        self._audit(uid, "POST /v1/categorize/overrides", 200)
+        return ApiResponse(200, {"uid": uid, "category_id": cat_id, "saved": True})
 
     def _put_budget(self, uid: str, body: dict) -> ApiResponse:
         user = self._get_or_init_user(uid)
@@ -202,17 +372,26 @@ class SewaApiService:
             uid=uid,
             period_start=date.fromisoformat(body["period_start"]),
             period_end=date.fromisoformat(body["period_end"]),
-            initial_declared_income_minor=int(body["initial_declared_income_minor"]),
+            initial_declared_income_minor=_require_strict_int(
+                body["initial_declared_income_minor"], "initial_declared_income_minor"
+            ),
             currency=body.get("currency", user.currency),
-            opening_allocated_minor=int(body.get("opening_allocated_minor", 0)),
+            opening_allocated_minor=_require_strict_int(
+                body.get("opening_allocated_minor", 0), "opening_allocated_minor"
+            ),
             savings_rate=Decimal(str(body.get("savings_rate", "0.20"))),
-            emergency_reserve_minor=int(body.get("emergency_reserve_minor", 0)),
+            emergency_reserve_minor=_require_strict_int(
+                body.get("emergency_reserve_minor", 0), "emergency_reserve_minor"
+            ),
             future_variable_essentials_minor=(
                 None
                 if body.get("future_variable_essentials_minor") is None
-                else int(body["future_variable_essentials_minor"])
+                else _require_strict_int(
+                    body["future_variable_essentials_minor"], "future_variable_essentials_minor"
+                )
             ),
-            state_version=int(body.get("state_version", 1)),
+            state_version=_require_strict_int(body.get("state_version", 1), "state_version"),
+            savings_rate_override_confirmed=bool(body.get("savings_rate_override_confirmed", False)),
         )
         # Validate via Ledger constructor before persisting
         Ledger(user, period)
@@ -242,33 +421,59 @@ class SewaApiService:
         )
 
     def _post_transaction(self, uid: str, body: dict) -> ApiResponse:
-        ledger = self._load_ledger(uid)
-        if ledger is None:
-            return ApiResponse(400, {"error": "budget_not_initialized"})
-        tx = Transaction(
-            transaction_id=str(body["transaction_id"]),
-            uid=uid,
-            effective_at=datetime.fromisoformat(body["effective_at"]),
-            recorded_at=datetime.fromisoformat(body.get("recorded_at", body["effective_at"])),
-            tx_type=TransactionType(body["tx_type"]),
-            status=TransactionStatus(body.get("status", "settled")),
-            amount_minor=int(body["amount_minor"]),
-            currency=body.get("currency", ledger.period.currency),
-            category_id=str(body.get("category_id", "other_unknown")),
-            essential_flag=bool(body.get("essential_flag", False)),
-            linked_ref_id=body.get("linked_ref_id"),
-            idempotency_key=body.get("idempotency_key"),
-            description=str(body.get("description", "")),
-        )
-        owner = self._repo.find_tx_owner(tx.transaction_id)
-        if owner is not None and owner != uid:
-            self._audit(uid, "POST /v1/transactions", 403)
-            return ApiResponse(403, {"error": "forbidden"})
-        created = ledger.add_transaction(tx)
-        if created:
-            self._repo.save_transaction(tx)
-        self._audit(uid, "POST /v1/transactions", 201 if created else 200)
-        return ApiResponse(201 if created else 200, {"transaction_id": tx.transaction_id, "deduplicated": not created})
+        with self._lock_for(uid):
+            ledger = self._load_ledger(uid)
+            if ledger is None:
+                return ApiResponse(400, {"error": "budget_not_initialized"})
+            desc = str(body.get("description", ""))
+            raw_cat = body.get("category_id")
+            cat_str = str(raw_cat).strip() if raw_cat is not None else ""
+            categorization_abstained = False
+            categorization_matched_rule: str | None = None
+            if not cat_str or cat_str.lower() == "auto":
+                pred = self._categorizer_for(uid).predict(desc)
+                resolved_cat = pred.category_id
+                categorization_abstained = pred.abstained
+                categorization_matched_rule = pred.matched_rule
+            else:
+                resolved_cat = cat_str
+
+            tx = Transaction(
+                transaction_id=str(body["transaction_id"]),
+                uid=uid,
+                effective_at=datetime.fromisoformat(body["effective_at"]),
+                recorded_at=datetime.fromisoformat(body.get("recorded_at", body["effective_at"])),
+                tx_type=TransactionType(body["tx_type"]),
+                status=TransactionStatus(body.get("status", "settled")),
+                amount_minor=_require_strict_int(body["amount_minor"], "amount_minor"),
+                currency=body.get("currency", ledger.period.currency),
+                category_id=resolved_cat,
+                essential_flag=bool(body.get("essential_flag", False)),
+                linked_ref_id=body.get("linked_ref_id"),
+                idempotency_key=body.get("idempotency_key"),
+                description=desc,
+            )
+            # Validate ledger invariants (e.g. currency match) before atomic persistence.
+            Ledger(ledger.user, ledger.period).add_transaction(tx)
+            outcome, stored_tx_id = self._repo.create_transaction_atomic(tx)
+            if outcome == "forbidden":
+                self._audit(uid, "POST /v1/transactions", 403)
+                return ApiResponse(403, {"error": "forbidden"})
+            if outcome == "conflict":
+                self._audit(uid, "POST /v1/transactions", 409)
+                return ApiResponse(409, {"error": "idempotency_conflict", "transaction_id": stored_tx_id})
+            created = outcome == "created"
+            self._audit(uid, "POST /v1/transactions", 201 if created else 200)
+            return ApiResponse(
+                201 if created else 200,
+                {
+                    "transaction_id": stored_tx_id,
+                    "deduplicated": not created,
+                    "category_id": resolved_cat,
+                    "categorization_abstained": categorization_abstained,
+                    "categorization_matched_rule": categorization_matched_rule,
+                },
+            )
 
     def _get_transactions(self, uid: str) -> ApiResponse:
         txs = self._repo.list_transactions(uid)
@@ -285,7 +490,8 @@ class SewaApiService:
             }
             for t in txs
         ]
-        self._audit(uid, "GET /v1/transactions", 200)
+        if self._repo.get_user(uid) is not None:
+            self._audit(uid, "GET /v1/transactions", 200)
         return ApiResponse(200, {"transactions": items})
 
     def _patch_transaction(self, uid: str, tx_id: str, body: dict) -> ApiResponse:
@@ -305,7 +511,11 @@ class SewaApiService:
             recorded_at=existing.recorded_at,
             tx_type=existing.tx_type,
             status=TransactionStatus(body.get("status", existing.status.value)),
-            amount_minor=int(body.get("amount_minor", existing.amount_minor)),
+            amount_minor=(
+                _require_strict_int(body["amount_minor"], "amount_minor")
+                if "amount_minor" in body
+                else existing.amount_minor
+            ),
             currency=existing.currency,
             category_id=str(body.get("category_id", existing.category_id)),
             essential_flag=bool(body.get("essential_flag", existing.essential_flag)),
@@ -315,6 +525,16 @@ class SewaApiService:
         )
         ledger.replace_transaction(updated)
         self._repo.save_transaction(updated)
+        if (
+            "category_id" in body
+            and body.get("save_override", True)
+            and updated.description.strip()
+            and updated.category_id in UNIVERSAL_CATEGORIES
+        ):
+            cat = self._categorizer_for(uid)
+            cat.add_override(updated.description, updated.category_id)
+            for norm_pat, mapped_cat in cat._overrides.items():
+                self._repo.save_category_override(uid, norm_pat, mapped_cat)
         self._audit(uid, "PATCH /v1/transactions", 200)
         return ApiResponse(200, {"transaction_id": tx_id, "updated": True})
 
@@ -356,15 +576,75 @@ class SewaApiService:
             obligation_id=str(body["obligation_id"]),
             uid=uid,
             due_date=date.fromisoformat(body["due_date"]),
-            amount_minor=int(body["amount_minor"]),
+            amount_minor=_require_strict_int(body["amount_minor"], "amount_minor"),
             currency=body.get("currency", ledger.period.currency),
             status=ObligationStatus(body.get("status", "pending")),
+            linked_transaction_id=body.get("linked_transaction_id"),
             description=str(body.get("description", "")),
         )
         ledger.add_obligation(ob)
         self._repo.save_obligation(ob)
         self._audit(uid, "POST /v1/obligations", 201)
         return ApiResponse(201, {"obligation_id": ob.obligation_id})
+
+    def _patch_obligation(self, uid: str, ob_id: str, body: dict) -> ApiResponse:
+        existing = self._repo.get_obligation(uid, ob_id)
+        if existing is None:
+            return ApiResponse(404, {"error": "not_found"})
+        updated = Obligation(
+            obligation_id=existing.obligation_id,
+            uid=uid,
+            due_date=date.fromisoformat(body["due_date"]) if "due_date" in body else existing.due_date,
+            amount_minor=(
+                _require_strict_int(body["amount_minor"], "amount_minor")
+                if "amount_minor" in body
+                else existing.amount_minor
+            ),
+            currency=existing.currency,
+            status=ObligationStatus(body.get("status", existing.status.value)),
+            linked_transaction_id=body.get("linked_transaction_id", existing.linked_transaction_id),
+            description=str(body.get("description", existing.description)),
+        )
+        self._repo.save_obligation(updated)
+        self._audit(uid, "PATCH /v1/obligations", 200)
+        return ApiResponse(200, {"obligation_id": ob_id, "status": updated.status.value})
+
+    def _post_reconcile(self, uid: str, body: dict) -> ApiResponse:
+        ledger = self._load_ledger(uid)
+        if ledger is None:
+            return ApiResponse(400, {"error": "budget_not_initialized"})
+        user = self._get_or_init_user(uid)
+        as_of_raw = body.get("as_of")
+        snap_as_of = (
+            datetime.fromisoformat(str(as_of_raw))
+            if as_of_raw
+            else datetime.now(ZoneInfo(user.timezone))
+        )
+        if snap_as_of.tzinfo is None:
+            raise ValidationError("as_of must be timezone-aware.")
+        snapshot = BalanceSnapshot(
+            uid=uid,
+            as_of=snap_as_of,
+            total_allocated_cash_minor=_require_strict_int(
+                body["total_allocated_cash_minor"], "total_allocated_cash_minor"
+            ),
+            earmarked_savings_minor=_require_strict_int(
+                body.get("earmarked_savings_minor", 0), "earmarked_savings_minor"
+            ),
+            currency=str(body.get("currency", ledger.period.currency)),
+        )
+        summary = ledger.summarize(snap_as_of, snapshot=snapshot)
+        self._repo.save_balance_snapshot(snapshot)
+        self._audit(uid, "POST /v1/reconcile", 200)
+        return ApiResponse(
+            200,
+            {
+                "uid": uid,
+                "reconciled_cash_minor": summary.reconciled_cash_minor,
+                "realized_balance_minor": summary.realized_balance_minor,
+                "reconciliation_mismatch": summary.reconciliation_mismatch,
+            },
+        )
 
     def _get_obligations(self, uid: str) -> ApiResponse:
         obs = self._repo.list_obligations(uid)
@@ -378,17 +658,116 @@ class SewaApiService:
             }
             for ob in obs
         ]
-        self._audit(uid, "GET /v1/obligations", 200)
+        if self._repo.get_user(uid) is not None:
+            self._audit(uid, "GET /v1/obligations", 200)
         return ApiResponse(200, {"obligations": items})
 
-    def _get_recommendation(self, uid: str, as_of: datetime | None = None) -> ApiResponse:
+    def _build_ledger_series(
+        self,
+        ledger: Ledger,
+        user: UserProfile,
+        cutoff: datetime,
+    ) -> list[DailyObservation]:
+        """Build causal daily history across all retained budget periods up to ``cutoff``."""
+        tz = ZoneInfo(user.timezone)
+        as_of_date = cutoff.astimezone(tz).date()
+        txs = list(ledger._transactions.values())
+        history_start = ledger.period.period_start
+        observed_dates = {as_of_date}
+        for zero_day in self._repo.list_confirmed_zero_dates(user.uid):
+            if zero_day <= as_of_date:
+                observed_dates.add(zero_day)
+                if zero_day < history_start:
+                    history_start = zero_day
+        for tx in txs:
+            if tx.recorded_at <= cutoff:
+                tx_day = tx.effective_at.astimezone(tz).date()
+                if tx_day <= as_of_date:
+                    observed_dates.add(tx_day)
+                    if tx_day < history_start:
+                        history_start = tx_day
+        return build_daily_series(
+            txs,
+            history_start,
+            as_of_date,
+            user.timezone,
+            observed_dates,
+        )
+
+    def _get_recommendation(
+        self,
+        uid: str,
+        as_of: datetime | None = None,
+        force_model_outage: bool = False,
+        policy_name: str | None = None,
+    ) -> ApiResponse:
         ledger = self._load_ledger(uid)
         if ledger is None:
             return ApiResponse(404, {"error": "budget_not_found"})
         user = self._get_or_init_user(uid)
         cutoff = as_of or datetime.now(ZoneInfo(user.timezone))
-        summary = ledger.summarize(cutoff)
-        plan = optimize_rolling_horizon(user, ledger.period, summary, policy=OptimizerPolicy.P2_ROLLING_OPT)
+        snap = self._repo.get_balance_snapshot(uid)
+        active_snap = (
+            snap
+            if snap is not None
+            and snap.currency == ledger.period.currency
+            and ledger.period.period_start <= snap.as_of.astimezone(ZoneInfo(user.timezone)).date() <= cutoff.astimezone(ZoneInfo(user.timezone)).date()
+            else None
+        )
+        summary = ledger.summarize(cutoff, snapshot=active_snap)
+        selected_policy = OptimizerPolicy(policy_name) if policy_name else OptimizerPolicy.P3_UNCERTAINTY_OPT
+
+        base_rec = recommend_daily_cap(user, ledger.period, summary)
+        target_profile: list[int] | None = None
+        uncertainty_buffer = 0
+        forecast_used = False
+        forecast_model = EwmaBaselineForecaster.model_name
+        forecast_version: str | None = None
+        forecast_cache_hit = False
+        fallback_reason: str | None = None
+
+        if force_model_outage:
+            fallback_reason = "FORECAST_OUTAGE_FALLBACK"
+        elif base_rec.status != PlanStatus.FEASIBLE or base_rec.remaining_days <= 0:
+            fallback_reason = f"BASE_STATUS_{base_rec.status.value.upper()}"
+        else:
+            try:
+                series = self._build_ledger_series(ledger, user, cutoff)
+                profile: ForecastHorizonProfile = forecast_horizon_profile(
+                    series,
+                    horizon_days=base_rec.remaining_days,
+                    target_field="flexible_spend_minor",
+                    region_code=user.country,
+                    model_store=self._model_store,
+                    uid=uid,
+                    allow_background=True,
+                )
+                forecast_model = profile.model_name
+                forecast_version = profile.model_version
+                forecast_cache_hit = profile.cache_hit
+                if profile.reliable:
+                    target_profile = list(profile.target_profile_minor)
+                    if selected_policy == OptimizerPolicy.P3_UNCERTAINTY_OPT:
+                        uncertainty_buffer = compute_bounded_uncertainty_buffer(
+                            profile.uncertainty_spread_minor,
+                            base_rec.free_flexible_budget_minor,
+                        )
+                    forecast_used = True
+                else:
+                    fallback_reason = profile.fallback_reason or "UNRELIABLE_FORECAST"
+            except Exception:
+                fallback_reason = "FORECAST_ERROR_FALLBACK"
+                target_profile = None
+                uncertainty_buffer = 0
+
+        plan = optimize_rolling_horizon(
+            user,
+            ledger.period,
+            summary,
+            policy=selected_policy,
+            target_profile_minor=target_profile,
+            uncertainty_buffer_minor=uncertainty_buffer,
+        )
         rec = plan.recommendation
         self._audit(uid, "GET /v1/recommendations/tomorrow", 200)
         return ApiResponse(
@@ -405,8 +784,17 @@ class SewaApiService:
                 "savings_target_minor": rec.savings_target_minor,
                 "earned_savings_minor": rec.earned_savings_minor,
                 "shortfall_minor": rec.shortfall_minor,
+                "policy": plan.policy.value,
                 "optimizer_status": plan.optimizer_status,
                 "used_fallback": plan.used_fallback,
+                "forecast_used": forecast_used,
+                "forecast_model": forecast_model,
+                "forecast_model_version": forecast_version,
+                "forecast_cache_hit": forecast_cache_hit,
+                "forecast_fallback_reason": fallback_reason,
+                "region_code": user.country,
+                "region_support": user.region_support_status.value,
+                "uncertainty_buffer_minor": uncertainty_buffer,
                 "rules_version": rec.rules_version,
                 "input_state_version": ledger.period.state_version,
                 "explanation_codes": list(rec.explanation_codes),
@@ -425,7 +813,6 @@ class SewaApiService:
             return ApiResponse(404, {"error": "budget_not_found"})
         user = self._get_or_init_user(uid)
         cutoff = as_of or datetime.now(ZoneInfo(user.timezone))
-        as_of_date = cutoff.astimezone(ZoneInfo(user.timezone)).date()
         if force_model_outage:
             self._audit(uid, "GET /v1/forecasts", 200)
             return ApiResponse(
@@ -437,34 +824,40 @@ class SewaApiService:
                     "note": "Model unavailable; deterministic rules remain active.",
                 },
             )
-        txs = list(ledger._transactions.values())
-        tz = ZoneInfo(user.timezone)
-        observed_dates = {as_of_date}
-        for tx in txs:
-            if tx.recorded_at <= cutoff:
-                tx_day = tx.effective_at.astimezone(tz).date()
-                if ledger.period.period_start <= tx_day <= as_of_date:
-                    observed_dates.add(tx_day)
-        series = build_daily_series(
-            txs,
-            ledger.period.period_start,
-            as_of_date,
-            user.timezone,
-            observed_dates,
+        series = self._build_ledger_series(ledger, user, cutoff)
+        pred = forecast_next_day(
+            series,
+            region_code=user.country,
+            model_store=self._model_store,
+            uid=uid,
+            allow_background=True,
         )
-        pred = forecast_next_day(series, region_code=user.country)
         self._audit(uid, "GET /v1/forecasts", 200)
+        fc_status = (
+            "ok"
+            if user.region_support_status == RegionSupportStatus.VALIDATED
+            else user.region_support_status.value
+        )
+        note = (
+            "Predicted spending is NOT an affordable spending cap."
+            if user.region_support_status == RegionSupportStatus.VALIDATED
+            else (
+                f"Region {user.country} ({user.region_support_status.value}) has no validated multi-user ML model; "
+                "forecast is advisory only and never overrides deterministic caps."
+            )
+        )
         return ApiResponse(
             200,
             {
-                "status": "baseline_only" if user.region_support_status != RegionSupportStatus.VALIDATED else "ok",
+                "status": fc_status,
+                "region_code": user.country,
                 "region_support": user.region_support_status.value,
                 "model_name": pred.model_name,
                 "predicted_flexible_minor": pred.point_minor,
                 "q10_minor": pred.q10_minor,
                 "q50_minor": pred.q50_minor,
                 "q90_minor": pred.q90_minor,
-                "note": "Predicted spending is NOT an affordable spending cap.",
+                "note": note,
             },
         )
 
@@ -487,10 +880,12 @@ class SewaApiService:
                         sanitize_csv_cell(t.description),
                     ]
                 )
-            self._audit(uid, "GET /v1/export?format=csv", 200)
+            if self._repo.get_user(uid) is not None:
+                self._audit(uid, "GET /v1/export?format=csv", 200)
             return ApiResponse(200, buf.getvalue(), content_type="text/csv")
 
-        self._audit(uid, "GET /v1/export?format=json", 200)
+        if self._repo.get_user(uid) is not None:
+            self._audit(uid, "GET /v1/export?format=json", 200)
         return ApiResponse(
             200,
             {
@@ -527,7 +922,20 @@ class SewaApiService:
         self._audit(uid, "POST /v1/consent", 200)
         return ApiResponse(200, {"uid": uid, "research_sharing_granted": rec.research_sharing_granted})
 
+    def _post_confirm_zero_day(self, uid: str, body: dict) -> ApiResponse:
+        day_str = str(body.get("date", "")).strip()
+        if not day_str:
+            raise ValidationError("date is required in YYYY-MM-DD format.")
+        day = date.fromisoformat(day_str)
+        self._repo.add_confirmed_zero_date(uid, day)
+        self._audit(uid, "POST /v1/days/confirm-zero", 200)
+        return ApiResponse(200, {"uid": uid, "date": day.isoformat(), "confirmed_zero_spend": True})
+
     def _delete_account(self, uid: str) -> ApiResponse:
-        self._repo.delete_user_data(uid)
-        self._audit(uid, "DELETE /v1/account", 200)
+        with self._lock_for(uid):
+            # Purge all user-owned collections including audit_logs & cached ML artifacts.
+            self._repo.delete_user_data(uid)
+            self._model_store.invalidate(uid)
+        with self._locks_guard:
+            self._user_locks.pop(uid, None)
         return ApiResponse(200, {"uid": uid, "deleted": True})

@@ -3,8 +3,9 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    SEWA_ENV=development \
-    SEWA_AUTH_MODE=dev \
+    SEWA_ENV=production \
+    SEWA_AUTH_MODE=firebase \
+    SEWA_STORAGE_MODE=firestore \
     PORT=7860
 
 WORKDIR /app
