@@ -95,13 +95,21 @@ def compute_bounded_uncertainty_buffer(
     return max(0, min(int(uncertainty_spread_minor), max_buf))
 
 
-def _project_integer_caps(raw_caps: np.ndarray, budget_minor: int) -> tuple[int, ...]:
-    """Floor continuous caps to integer minor units, ensuring sum <= budget_minor and >= 0."""
+def _project_integer_caps(
+    raw_caps: np.ndarray,
+    budget_minor: int,
+    max_day_cap: int | None = None,
+) -> tuple[int, ...]:
+    """Floor continuous caps to integer minor units, ensuring 0 <= c <= max_day_cap and sum <= budget_minor."""
     floored = [max(0, int(np.floor(float(x)))) for x in raw_caps]
+    if max_day_cap is not None:
+        floored = [min(max_day_cap, c) for c in floored]
     total = sum(floored)
     if total > budget_minor and total > 0:
         scale = budget_minor / total
         floored = [max(0, int(np.floor(x * scale))) for x in floored]
+        if max_day_cap is not None:
+            floored = [min(max_day_cap, c) for c in floored]
     return tuple(floored)
 
 
@@ -113,6 +121,7 @@ def optimize_rolling_horizon(
     target_profile_minor: list[int] | None = None,
     uncertainty_buffer_minor: int = 0,
     volatility_weight: float = 0.25,
+    max_day_multiplier: float = 1.75,
     force_solver_failure: bool = False,
 ) -> RollingPlanResult:
     """Solve staged feasibility + discretionary smoothing over remaining N days.
@@ -143,6 +152,7 @@ def optimize_rolling_horizon(
 
     equal_cap = floor_div(free_budget, n)
     p0_caps = tuple([equal_cap] * n)
+    max_day_cap = max(equal_cap, int(round(max_day_multiplier * equal_cap))) if equal_cap > 0 else free_budget
 
     if policy == OptimizerPolicy.P0_EQUAL:
         return RollingPlanResult(
@@ -155,7 +165,9 @@ def optimize_rolling_horizon(
         )
 
     if target_profile_minor is not None and len(target_profile_minor) == n:
-        safe_targets = build_safe_target_profile(target_profile_minor, free_budget, n)
+        safe_targets = build_safe_target_profile(
+            target_profile_minor, free_budget, n, max_day_multiplier=max_day_multiplier
+        )
         targets = np.asarray(safe_targets, dtype=float)
     else:
         targets = np.full(n, float(equal_cap), dtype=float)
@@ -166,7 +178,7 @@ def optimize_rolling_horizon(
             caps = p0_caps
         else:
             scaled = targets * (float(free_budget) / t_sum)
-            caps = _project_integer_caps(scaled, free_budget)
+            caps = _project_integer_caps(scaled, free_budget, max_day_cap=max_day_cap)
         return RollingPlanResult(
             recommendation=base_rec,
             policy=policy,
@@ -182,7 +194,7 @@ def optimize_rolling_horizon(
             raise RuntimeError("Simulated solver outage.")
 
         x0 = np.full(n, float(equal_cap), dtype=float)
-        bounds = [(0.0, float(free_budget))] * n
+        bounds = [(0.0, float(max_day_cap))] * n
         constraints = [{"type": "ineq", "fun": lambda c: float(free_budget) - float(np.sum(c))}]
 
         def objective(c: np.ndarray) -> float:
@@ -201,9 +213,9 @@ def optimize_rolling_horizon(
         if not res.success or np.any(np.isnan(res.x)):
             raise RuntimeError(f"SLSQP failed: {res.message}")
 
-        caps = _project_integer_caps(res.x, free_budget)
-        if sum(caps) > free_budget or any(c < 0 for c in caps):
-            raise RuntimeError("Projected caps violated budget or nonnegativity.")
+        caps = _project_integer_caps(res.x, free_budget, max_day_cap=max_day_cap)
+        if sum(caps) > free_budget or any(c < 0 or c > max_day_cap for c in caps):
+            raise RuntimeError("Projected caps violated budget, anti-overspend bound, or nonnegativity.")
 
         return RollingPlanResult(
             recommendation=base_rec,
