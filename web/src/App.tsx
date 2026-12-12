@@ -35,6 +35,8 @@ import type {
   RecommendationResponse,
   TransactionCreatePayload,
   TransactionItem,
+  UserProfilePutPayload,
+  UserProfileResponse,
 } from "./types";
 
 function AppShell() {
@@ -54,6 +56,7 @@ function AppShell() {
   const [healthNote, setHealthNote] = useState("Connecting");
 
   const [budget, setBudget] = useState<BudgetResponse | null>(null);
+  const [profile, setProfile] = useState<UserProfileResponse | null>(null);
   const [recommendation, setRecommendation] = useState<RecommendationResponse | null>(null);
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
@@ -135,10 +138,14 @@ function AppShell() {
     setLoadingData(true);
     setGlobalError(null);
     try {
-      const b = await client.getBudget().catch((err) => {
-        if (err instanceof ApiError && err.status === 404) return null;
-        throw err;
-      });
+      const [prof, b] = await Promise.all([
+        client.getProfile().catch(() => null),
+        client.getBudget().catch((err) => {
+          if (err instanceof ApiError && err.status === 404) return null;
+          throw err;
+        }),
+      ]);
+      setProfile(prof);
       setBudget(b);
       if (b) {
         const [rec, fc, txRes, obRes] = await Promise.all([
@@ -178,13 +185,52 @@ function AppShell() {
     await refreshAll();
   }
 
+  async function handleImportTransactions(payloads: TransactionCreatePayload[]) {
+    let created = 0;
+    let deduplicated = 0;
+    for (const p of payloads) {
+      const res = await client.createTransaction(p);
+      if (res.deduplicated) deduplicated++;
+      else created++;
+    }
+    await refreshAll();
+    return { created, deduplicated };
+  }
+
   async function handleReverseTransaction(txId: string) {
     await client.reverseTransaction(txId);
     await refreshAll();
   }
 
+  async function handleCorrectTransactionCategory(txId: string, categoryId: string) {
+    await client.patchTransactionCategory(txId, categoryId, true);
+    await refreshAll();
+  }
+
+  async function handleConfirmZeroDay(dateIso: string) {
+    await client.confirmZeroDay(dateIso);
+    await refreshAll();
+  }
+
   async function handleAddObligation(payload: ObligationCreatePayload) {
     await client.createObligation(payload);
+    await refreshAll();
+  }
+
+  async function handleUpdateObligationStatus(obId: string, status: "paid" | "cancelled") {
+    await client.updateObligationStatus(obId, status);
+    await refreshAll();
+  }
+
+  async function handleReconcileCash(totalCashMinor: number, earmarkedMinor: number) {
+    const res = await client.reconcileCash(totalCashMinor, earmarkedMinor, currency);
+    await refreshAll();
+    return res;
+  }
+
+  async function handleSaveProfile(payload: UserProfilePutPayload) {
+    const updated = await client.putProfile(payload);
+    setProfile(updated);
     await refreshAll();
   }
 
@@ -208,6 +254,7 @@ function AppShell() {
       await signOut(auth);
     }
     setDevUid(null);
+    setProfile(null);
     setBudget(null);
     setRecommendation(null);
     setForecast(null);
@@ -243,7 +290,9 @@ function AppShell() {
             <div className="brand-copy intro-reveal">
               <div className="brand-title-row">
                 <h1>S.E.W.A. Finance</h1>
-                <span className="region-pill">India (INR)</span>
+                <span className="region-pill">
+                  {profile ? `${profile.country} (${profile.currency})` : "India (INR)"}
+                </span>
               </div>
               <p>
                 <TypewriterText
@@ -382,8 +431,14 @@ function AppShell() {
                 transactions={transactions}
                 obligations={obligations}
                 onAddTransaction={handleAddTransaction}
+                onImportTransactions={handleImportTransactions}
                 onReverseTransaction={handleReverseTransaction}
+                onCorrectTransactionCategory={handleCorrectTransactionCategory}
+                onSuggestCategory={(desc) => client.suggestCategory(desc)}
+                onConfirmZeroDay={handleConfirmZeroDay}
                 onAddObligation={handleAddObligation}
+                onUpdateObligationStatus={handleUpdateObligationStatus}
+                onReconcileCash={handleReconcileCash}
               />
             </main>
           )}
@@ -410,6 +465,8 @@ function AppShell() {
         open={customizeOpen}
         onClose={() => setCustomizeOpen(false)}
         onStartTour={() => setTourOpen(true)}
+        profile={profile}
+        onSaveProfile={handleSaveProfile}
       />
 
       <ComplianceDialog open={complianceOpen} onClose={() => setComplianceOpen(false)} />

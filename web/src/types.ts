@@ -53,6 +53,15 @@ export interface RecommendationResponse {
   shortfall_minor: number;
   optimizer_status: string;
   used_fallback: boolean;
+  policy?: string;
+  forecast_used?: boolean;
+  forecast_model?: string;
+  forecast_model_version?: string | null;
+  forecast_cache_hit?: boolean;
+  forecast_fallback_reason?: string | null;
+  region_code?: string;
+  region_support?: string;
+  uncertainty_buffer_minor?: number;
   rules_version: string;
   input_state_version: number;
   explanation_codes: string[];
@@ -61,6 +70,7 @@ export interface RecommendationResponse {
 
 export interface ForecastResponse {
   status: string;
+  region_code?: string;
   region_support: string;
   model_name?: string;
   predicted_flexible_minor: number;
@@ -68,6 +78,39 @@ export interface ForecastResponse {
   q50_minor?: number;
   q90_minor?: number;
   note: string;
+}
+
+export interface UserProfileResponse {
+  uid: string;
+  country: string;
+  locale: string;
+  currency: string;
+  timezone: string;
+  region_support_status: string;
+  ml_validated: boolean;
+}
+
+export interface UserProfilePutPayload {
+  country: string;
+  currency?: string;
+  timezone?: string;
+  locale?: string;
+}
+
+export interface CategorySuggestResponse {
+  category_id: string;
+  confidence: string;
+  abstained: boolean;
+  matched_rule: string | null;
+  regional_subcategories: string[];
+  country: string;
+}
+
+export interface ReconcileResponse {
+  uid: string;
+  reconciled_cash_minor: number;
+  realized_balance_minor: number;
+  reconciliation_mismatch: boolean;
 }
 
 export interface TransactionItem {
@@ -90,6 +133,7 @@ export interface TransactionCreatePayload {
   currency: string;
   category_id: string;
   essential_flag: boolean;
+  idempotency_key?: string;
   description: string;
 }
 

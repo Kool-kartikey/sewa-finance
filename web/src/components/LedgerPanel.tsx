@@ -1,10 +1,24 @@
-import { useState, type FormEvent } from "react";
-import { CalendarClock, PlusCircle, Receipt, RotateCcw } from "lucide-react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  CalendarCheck2,
+  CalendarClock,
+  Check,
+  PlusCircle,
+  Receipt,
+  RotateCcw,
+  Scale,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import { formatLocalNoonIso, parsePiiSafeStatementCsv } from "../csvImport";
 import { parseMajorToMinor } from "../money";
 import { usePreferences } from "../preferences";
 import type {
+  CategorySuggestResponse,
   ObligationCreatePayload,
   ObligationItem,
+  ReconcileResponse,
   TransactionCreatePayload,
   TransactionItem,
   TxType,
@@ -22,23 +36,20 @@ const QUICK_CATEGORIES = [
   { id: "other_unknown", essential: false },
 ];
 
-function formatLocalNoonIso(isoDate: string): string {
-  const offsetMin = -new Date().getTimezoneOffset();
-  const sign = offsetMin >= 0 ? "+" : "-";
-  const absMin = Math.abs(offsetMin);
-  const hh = String(Math.floor(absMin / 60)).padStart(2, "0");
-  const mm = String(absMin % 60).padStart(2, "0");
-  return `${isoDate}T12:00:00${sign}${hh}:${mm}`;
-}
-
 interface LedgerPanelProps {
   currency: string;
   hasBudget: boolean;
   transactions: TransactionItem[];
   obligations: ObligationItem[];
   onAddTransaction: (payload: TransactionCreatePayload) => Promise<void>;
+  onImportTransactions: (payloads: TransactionCreatePayload[]) => Promise<{ created: number; deduplicated: number }>;
   onReverseTransaction: (txId: string) => Promise<void>;
+  onCorrectTransactionCategory: (txId: string, categoryId: string) => Promise<void>;
+  onSuggestCategory: (description: string) => Promise<CategorySuggestResponse>;
+  onConfirmZeroDay: (dateIso: string) => Promise<void>;
   onAddObligation: (payload: ObligationCreatePayload) => Promise<void>;
+  onUpdateObligationStatus: (obId: string, status: "paid" | "cancelled") => Promise<void>;
+  onReconcileCash: (totalCashMinor: number, earmarkedMinor: number) => Promise<ReconcileResponse>;
 }
 
 export function LedgerPanel({
@@ -47,26 +58,123 @@ export function LedgerPanel({
   transactions,
   obligations,
   onAddTransaction,
+  onImportTransactions,
   onReverseTransaction,
+  onCorrectTransactionCategory,
+  onSuggestCategory,
+  onConfirmZeroDay,
   onAddObligation,
+  onUpdateObligationStatus,
+  onReconcileCash,
 }: LedgerPanelProps) {
   const { formatMoney } = usePreferences();
   const today = new Date().toISOString().slice(0, 10);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const [txType, setTxType] = useState<TxType>("expense");
   const [txAmount, setTxAmount] = useState("");
-  const [txCategory, setTxCategory] = useState("food_groceries");
+  const [txCategory, setTxCategory] = useState("auto");
   const [txEssential, setTxEssential] = useState(false);
   const [txDate, setTxDate] = useState(today);
   const [txDesc, setTxDesc] = useState("");
   const [txError, setTxError] = useState<string | null>(null);
+  const [txNotice, setTxNotice] = useState<string | null>(null);
   const [txBusy, setTxBusy] = useState(false);
+  const [suggestion, setSuggestion] = useState<CategorySuggestResponse | null>(null);
 
   const [obAmount, setObAmount] = useState("");
   const [obDue, setObDue] = useState(today);
   const [obDesc, setObDesc] = useState("");
   const [obError, setObError] = useState<string | null>(null);
   const [obBusy, setObBusy] = useState(false);
+
+  const [recCashMajor, setRecCashMajor] = useState("");
+  const [recSavingsMajor, setRecSavingsMajor] = useState("0.00");
+  const [recResult, setRecResult] = useState<ReconcileResponse | null>(null);
+  const [recError, setRecError] = useState<string | null>(null);
+  const [recBusy, setRecBusy] = useState(false);
+
+  async function handleSuggestClick() {
+    if (!txDesc.trim()) {
+      setTxError("Enter a description (English, Hindi, or Hinglish) to get a category suggestion.");
+      return;
+    }
+    setTxError(null);
+    try {
+      const res = await onSuggestCategory(txDesc.trim());
+      setSuggestion(res);
+      setTxCategory(res.category_id);
+      const match = QUICK_CATEGORIES.find((c) => c.id === res.category_id);
+      if (match) {
+        setTxEssential(match.essential);
+      }
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "Failed to suggest category.");
+    }
+  }
+
+  async function handleCsvFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setTxBusy(true);
+    setTxError(null);
+    setTxNotice(null);
+    try {
+      const text = await file.text();
+      const { payloads, skipped } = parsePiiSafeStatementCsv(text, currency);
+      if (payloads.length === 0) {
+        setTxError("No valid rows found. CSV needs Date and Amount (or Debit/Credit) columns.");
+        return;
+      }
+      const { created, deduplicated } = await onImportTransactions(payloads);
+      setTxNotice(
+        `Imported ${created} new entries (${deduplicated} duplicate, ${skipped} skipped; PII stripped locally).`
+      );
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "CSV import failed.");
+    } finally {
+      setTxBusy(false);
+    }
+  }
+
+  async function handleConfirmZeroClick() {
+    setTxBusy(true);
+    setTxError(null);
+    setTxNotice(null);
+    try {
+      await onConfirmZeroDay(txDate);
+      setTxNotice(`Confirmed zero discretionary spend for ${txDate}.`);
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "Failed to confirm zero-spend day.");
+    } finally {
+      setTxBusy(false);
+    }
+  }
+
+  async function handleReconcileSubmit(e: FormEvent) {
+    e.preventDefault();
+    const cashMinor = parseMajorToMinor(recCashMajor);
+    const savMinor = parseMajorToMinor(recSavingsMajor);
+    if (cashMinor === null || cashMinor < 0) {
+      setRecError("Enter your current bank/wallet balance (non-negative).");
+      return;
+    }
+    if (savMinor === null || savMinor < 0) {
+      setRecError("Enter earmarked savings (non-negative).");
+      return;
+    }
+    setRecBusy(true);
+    setRecError(null);
+    try {
+      const res = await onReconcileCash(cashMinor, savMinor);
+      setRecResult(res);
+    } catch (err) {
+      setRecError(err instanceof Error ? err.message : "Reconciliation failed.");
+    } finally {
+      setRecBusy(false);
+    }
+  }
 
   async function handleTxSubmit(e: FormEvent) {
     e.preventDefault();
@@ -92,6 +200,8 @@ export function LedgerPanel({
       });
       setTxAmount("");
       setTxDesc("");
+      setSuggestion(null);
+      setTxNotice("Transaction recorded.");
     } catch (err) {
       setTxError(err instanceof Error ? err.message : "Failed to record transaction.");
     } finally {
@@ -135,7 +245,37 @@ export function LedgerPanel({
             <Receipt size={18} aria-hidden="true" />
             Transactions Ledger
           </h2>
-          <span className="tag tabular">{transactions.length} entries</span>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: "none" }}
+              onChange={handleCsvFile}
+              aria-label="Import bank or UPI CSV statement"
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: "0.28rem 0.6rem", fontSize: "0.78rem" }}
+              disabled={!hasBudget || txBusy}
+              onClick={() => csvInputRef.current?.click()}
+              title="Import CSV locally with automatic PII stripping"
+            >
+              <Upload size={13} aria-hidden="true" /> Import CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: "0.28rem 0.6rem", fontSize: "0.78rem" }}
+              disabled={!hasBudget || txBusy}
+              onClick={handleConfirmZeroClick}
+              title="Confirm zero discretionary spending on selected date"
+            >
+              <CalendarCheck2 size={13} aria-hidden="true" /> Confirm 0 Spend
+            </button>
+            <span className="tag tabular">{transactions.length} entries</span>
+          </div>
         </div>
 
         <form onSubmit={handleTxSubmit} noValidate>
@@ -176,14 +316,32 @@ export function LedgerPanel({
               />
             </div>
             <div className="field">
-              <label htmlFor="tx-category">Category</label>
-              <input
-                id="tx-category"
-                name="category"
-                type="text"
-                value={txCategory}
-                onChange={(e) => setTxCategory(e.target.value)}
-              />
+              <label htmlFor="tx-category">
+                Category
+                <InfoTip
+                  label="About Auto-Categorization"
+                  text="Leave as 'auto' or click Suggest to classify English, Hindi, or Hinglish descriptions. Uncertain entries abstain to other_unknown."
+                />
+              </label>
+              <div style={{ display: "flex", gap: "0.35rem" }}>
+                <input
+                  id="tx-category"
+                  name="category"
+                  type="text"
+                  value={txCategory}
+                  onChange={(e) => setTxCategory(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: "0.3rem 0.55rem", fontSize: "0.78rem", whiteSpace: "nowrap" }}
+                  disabled={!hasBudget || txBusy}
+                  onClick={handleSuggestClick}
+                  title="Suggest category from description"
+                >
+                  <Sparkles size={13} aria-hidden="true" /> Suggest
+                </button>
+              </div>
             </div>
             <div className="field">
               <label htmlFor="tx-date">Date</label>
@@ -223,10 +381,20 @@ export function LedgerPanel({
               id="tx-desc"
               name="description"
               type="text"
-              placeholder="Optional note"
+              placeholder="e.g. kirana milk, किराना, metro recharge"
               value={txDesc}
               onChange={(e) => setTxDesc(e.target.value)}
             />
+            {suggestion && (
+              <span className="hint">
+                {suggestion.abstained
+                  ? `Uncertain match — abstained to ${suggestion.category_id}. Choose a category to save your preference.`
+                  : `Matched ${suggestion.category_id} (${suggestion.matched_rule ?? "rule"}, confidence ${suggestion.confidence}).`}
+                {suggestion.regional_subcategories.length > 0
+                  ? ` Examples (${suggestion.country}): ${suggestion.regional_subcategories.slice(0, 3).join(", ")}.`
+                  : ""}
+              </span>
+            )}
           </div>
 
           <div className="checkbox-row">
@@ -238,6 +406,12 @@ export function LedgerPanel({
             />
             <label htmlFor="tx-essential">Essential spending (food, medical, utilities)</label>
           </div>
+
+          {txNotice && (
+            <div className="alert info" role="status" style={{ marginBottom: "0.6rem" }}>
+              {txNotice}
+            </div>
+          )}
 
           {txError && (
             <p className="error-text" role="alert" aria-live="polite">
@@ -278,7 +452,29 @@ export function LedgerPanel({
                       {t.tx_type}
                       {t.essential_flag ? " (essential)" : ""}
                     </td>
-                    <td>{t.category_id}</td>
+                    <td>
+                      <select
+                        aria-label={`Category for ${t.transaction_id}`}
+                        value={t.category_id}
+                        disabled={t.status === "reversed"}
+                        onChange={(e) => onCorrectTransactionCategory(t.transaction_id, e.target.value)}
+                        style={{ fontSize: "0.8rem", padding: "0.2rem 0.35rem" }}
+                      >
+                        {!QUICK_CATEGORIES.some((c) => c.id === t.category_id) && (
+                          <option value={t.category_id}>{t.category_id}</option>
+                        )}
+                        <option value="food_groceries">food_groceries</option>
+                        <option value="health_insurance">health_insurance</option>
+                        <option value="housing_utilities">housing_utilities</option>
+                        <option value="transport">transport</option>
+                        <option value="education_work">education_work</option>
+                        <option value="shopping_leisure">shopping_leisure</option>
+                        <option value="debt_obligations">debt_obligations</option>
+                        <option value="family_support_gifts">family_support_gifts</option>
+                        <option value="taxes_fees">taxes_fees</option>
+                        <option value="other_unknown">other_unknown</option>
+                      </select>
+                    </td>
                     <td className="tabular">{formatMoney(t.amount_minor, t.currency)}</td>
                     <td>
                       <span className={`tag ${t.status === "reversed" ? "reversed" : ""}`}>
@@ -377,12 +573,13 @@ export function LedgerPanel({
                 <th>Due Date</th>
                 <th>Amount</th>
                 <th>Status</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
               {obligations.length === 0 ? (
                 <tr>
-                  <td colSpan={3} className="hint">
+                  <td colSpan={4} className="hint">
                     No upcoming obligations.
                   </td>
                 </tr>
@@ -394,12 +591,92 @@ export function LedgerPanel({
                     <td>
                       <span className="tag">{ob.status}</span>
                     </td>
+                    <td>
+                      {ob.status === "pending" && (
+                        <div style={{ display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: "0.22rem 0.45rem", fontSize: "0.75rem" }}
+                            onClick={() => onUpdateObligationStatus(ob.obligation_id, "paid")}
+                          >
+                            <Check size={12} aria-hidden="true" /> Paid
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: "0.22rem 0.45rem", fontSize: "0.75rem" }}
+                            onClick={() => onUpdateObligationStatus(ob.obligation_id, "cancelled")}
+                          >
+                            <X size={12} aria-hidden="true" /> Cancel
+                          </button>
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
         </div>
+
+        <hr style={{ margin: "1.1rem 0", border: 0, borderTop: "1px solid var(--border)" }} />
+
+        <div className="card-header" style={{ marginBottom: "0.6rem" }}>
+          <h3 className="card-title" style={{ fontSize: "0.95rem" }}>
+            <Scale size={16} aria-hidden="true" />
+            Cash Reconciliation
+            <InfoTip
+              label="About Cash Reconciliation"
+              text="Enter your actual bank/wallet cash on hand. If actual cash is lower than the ledger balance, the safety engine uses the conservative lower amount."
+            />
+          </h3>
+        </div>
+        <form onSubmit={handleReconcileSubmit} noValidate>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="rec-cash">Actual Cash ({currency})</label>
+              <input
+                id="rec-cash"
+                type="text"
+                inputMode="decimal"
+                placeholder="25000.00"
+                value={recCashMajor}
+                onChange={(e) => setRecCashMajor(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="rec-savings">Earmarked Savings</label>
+              <input
+                id="rec-savings"
+                type="text"
+                inputMode="decimal"
+                value={recSavingsMajor}
+                onChange={(e) => setRecSavingsMajor(e.target.value)}
+              />
+            </div>
+          </div>
+          {recError && (
+            <p className="error-text" role="alert" aria-live="polite">
+              {recError}
+            </p>
+          )}
+          {recResult && (
+            <div
+              className={`alert ${recResult.reconciliation_mismatch ? "warn" : "info"}`}
+              role="status"
+              style={{ marginBottom: "0.6rem" }}
+            >
+              {recResult.reconciliation_mismatch
+                ? `Mismatch detected: Actual ${formatMoney(recResult.reconciled_cash_minor, currency)} vs Ledger ${formatMoney(recResult.realized_balance_minor, currency)}. Using conservative lower amount.`
+                : `Reconciled cleanly at ${formatMoney(recResult.reconciled_cash_minor, currency)}.`}
+            </div>
+          )}
+          <button type="submit" className="btn btn-secondary" disabled={!hasBudget || recBusy}>
+            <Scale size={14} aria-hidden="true" />
+            {recBusy ? "Reconciling…" : "Reconcile Cash"}
+          </button>
+        </form>
       </section>
     </>
   );

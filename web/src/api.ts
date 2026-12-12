@@ -1,13 +1,17 @@
 import type {
   BudgetPutPayload,
   BudgetResponse,
+  CategorySuggestResponse,
   ForecastResponse,
   HealthResponse,
   ObligationCreatePayload,
   ObligationItem,
   RecommendationResponse,
+  ReconcileResponse,
   TransactionCreatePayload,
   TransactionItem,
+  UserProfilePutPayload,
+  UserProfileResponse,
 } from "./types";
 
 export const DEFAULT_API_BASE =
@@ -100,18 +104,54 @@ export class SewaApiClient {
     return this.request("GET", "/v1/transactions");
   }
 
-  createTransaction(payload: TransactionCreatePayload): Promise<{ transaction_id: string; deduplicated: boolean }> {
+  createTransaction(
+    payload: TransactionCreatePayload
+  ): Promise<{
+    transaction_id: string;
+    deduplicated: boolean;
+    category_id?: string;
+    categorization_abstained?: boolean;
+  }> {
     return this.request("POST", "/v1/transactions", payload);
   }
 
-  suggestCategory(description: string): Promise<{
-    category_id: string;
-    confidence: string;
-    abstained: boolean;
-    matched_rule: string | null;
-    regional_subcategories: string[];
-  }> {
+  patchTransactionCategory(
+    txId: string,
+    categoryId: string,
+    saveOverride: boolean = true
+  ): Promise<{ transaction_id: string; updated: boolean }> {
+    return this.request("PATCH", `/v1/transactions/${encodeURIComponent(txId)}`, {
+      category_id: categoryId,
+      save_override: saveOverride,
+    });
+  }
+
+  suggestCategory(description: string): Promise<CategorySuggestResponse> {
     return this.request("POST", "/v1/categorize/suggest", { description });
+  }
+
+  confirmZeroDay(date: string): Promise<{ uid: string; date: string; confirmed_zero_spend: boolean }> {
+    return this.request("POST", "/v1/days/confirm-zero", { date });
+  }
+
+  reconcileCash(
+    totalAllocatedCashMinor: number,
+    earmarkedSavingsMinor: number,
+    currency: string
+  ): Promise<ReconcileResponse> {
+    return this.request("POST", "/v1/reconcile", {
+      total_allocated_cash_minor: totalAllocatedCashMinor,
+      earmarked_savings_minor: earmarkedSavingsMinor,
+      currency,
+    });
+  }
+
+  getProfile(): Promise<UserProfileResponse> {
+    return this.request("GET", "/v1/profile");
+  }
+
+  putProfile(payload: UserProfilePutPayload): Promise<UserProfileResponse> {
+    return this.request("PUT", "/v1/profile", payload);
   }
 
   reverseTransaction(txId: string): Promise<{ transaction_id: string; status: string }> {
@@ -124,6 +164,13 @@ export class SewaApiClient {
 
   createObligation(payload: ObligationCreatePayload): Promise<{ obligation_id: string }> {
     return this.request("POST", "/v1/obligations", payload);
+  }
+
+  updateObligationStatus(
+    obligationId: string,
+    status: "paid" | "cancelled" | "pending"
+  ): Promise<{ obligation_id: string; status: string }> {
+    return this.request("PATCH", `/v1/obligations/${encodeURIComponent(obligationId)}`, { status });
   }
 
   exportData(format: "csv" | "json"): Promise<string | Record<string, unknown>> {

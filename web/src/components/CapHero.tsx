@@ -117,7 +117,13 @@ export function CapHero({
             {formatMoney(recommendation.cap_minor, recommendation.currency || currency)}
           </div>
           <p className="hint" style={{ marginTop: 0 }}>
-            Calculated by rules engine {recommendation.rules_version}. Forecasts never override this limit.
+            Calculated by rules engine {recommendation.rules_version}
+            {recommendation.policy ? ` · ${recommendation.policy}` : ""}.
+            {recommendation.forecast_used
+              ? ` Forecast-guided (${recommendation.forecast_model ?? "ML"}${recommendation.forecast_cache_hit ? ", cached" : ""}).`
+              : recommendation.forecast_fallback_reason
+                ? ` Deterministic fallback (${recommendation.forecast_fallback_reason}).`
+                : " Forecasts never override this limit."}
           </p>
 
           {progress && (
