@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sewa-finance"
 version = "0.1.0"
-description = "S.E.W.A. Finance deterministic personal finance planning core"
+description = "SEWA Finance deterministic personal finance planning core"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

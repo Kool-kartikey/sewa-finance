@@ -7,7 +7,7 @@ sdk: docker
 app_port: 7860
 ---
 
-# S.E.W.A. Finance
+# SEWA Finance
 
 A CPU-first personal finance planning engine (India-first, multi-currency) that separates **deterministic financial safety** from **advisory machine learning**.
 

@@ -1,4 +1,4 @@
-# S.E.W.A. Finance — State Checkpoint (2026-12-12)
+# SEWA Finance — State Checkpoint (2026-12-12)
 
 - **Workspace & Git:** `c:\Users\atiwa\Downloads\SEWA FINANCE` (`master` -> `origin/main` at `774248f`; **₹0** spend).
 - **Live URLs:** Frontend `https://sewa-finance.web.app` (Firebase Hosting + `firestore.rules` deployed); Backend `https://sewa-finance.onrender.com` (Render Docker, `/v1/health` `200 OK`).

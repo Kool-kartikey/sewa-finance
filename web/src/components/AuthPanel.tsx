@@ -95,7 +95,7 @@ export function AuthPanel({ apiBase, onApiBaseChange, onDevSignIn }: AuthPanelPr
       <div className="card-header">
         <h2 id="auth-title" className="card-title">
           <LogIn size={18} aria-hidden="true" />
-          {mode === "signin" ? "Sign in to S.E.W.A. Finance" : "Create your S.E.W.A. Finance account"}
+          {mode === "signin" ? "Sign in to SEWA Finance" : "Create your SEWA Finance account"}
         </h2>
       </div>
 

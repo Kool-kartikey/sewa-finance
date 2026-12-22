@@ -23,7 +23,7 @@ export function AppFooter({
           <div className="footer-brand-col">
             <div className="footer-logo-row">
               <BrandLogo size={28} />
-              <strong>S.E.W.A. Finance</strong>
+              <strong>SEWA Finance</strong>
               <span className="region-pill">India (INR)</span>
             </div>
             <p className="footer-summary">

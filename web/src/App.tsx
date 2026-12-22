@@ -289,7 +289,7 @@ function AppShell() {
             </div>
             <div className="brand-copy intro-reveal">
               <div className="brand-title-row">
-                <h1>S.E.W.A. Finance</h1>
+                <h1>SEWA Finance</h1>
                 <span className="region-pill">
                   {profile ? `${profile.country} (${profile.currency})` : "India (INR)"}
                 </span>

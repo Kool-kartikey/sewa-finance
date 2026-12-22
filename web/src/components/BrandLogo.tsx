@@ -4,7 +4,7 @@ interface BrandLogoProps {
 }
 
 /**
- * Custom S.E.W.A. Finance emblem combining a protective shield/vault geometry
+ * Custom SEWA Finance emblem combining a protective shield/vault geometry
  * with the Indian Rupee (₹) symbol and a subtle saffron-gold accent dot.
  */
 export function BrandLogo({ size = 36, className = "" }: BrandLogoProps) {

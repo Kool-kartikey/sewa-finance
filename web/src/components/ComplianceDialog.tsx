@@ -51,7 +51,7 @@ export function ComplianceDialog({ open, onClose }: ComplianceDialogProps) {
               export, and permanent account deletion under Privacy &amp; Export.
             </li>
             <li>
-              <strong>RBI FinTech Transparency:</strong> S.E.W.A. Finance is a personal budgeting
+              <strong>RBI FinTech Transparency:</strong> SEWA Finance is a personal budgeting
               calculator. It is not a bank, NBFC, payment app, or investment advisor. Forecasts
               never change your daily spending limit.
             </li>

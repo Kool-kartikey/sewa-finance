@@ -188,7 +188,7 @@ def create_app(
     max_concurrent = max(1, min(128, int(os.environ.get("SEWA_MAX_CONCURRENT_REQUESTS", "32"))))
     worker_pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="sewa-api-worker")
     concurrency_sem = asyncio.Semaphore(max_concurrent)
-    app = FastAPI(title="S.E.W.A. Finance API", version="1.0.0")
+    app = FastAPI(title="SEWA Finance API", version="1.0.0")
 
     cors_raw = os.environ.get(
         "SEWA_CORS_ORIGINS",
