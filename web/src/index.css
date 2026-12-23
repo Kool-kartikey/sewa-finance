@@ -230,7 +230,33 @@ body {
 .brand {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.7rem;
+}
+
+.sewa-showcase-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+
+.sewa-showcase-badge:hover {
+  transform: translateY(-1px);
+  opacity: 0.94;
+}
+
+.sewa-showcase-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sewa-showcase-badge img {
+  display: block;
+  width: min(230px, 46vw);
+  height: auto;
 }
 
 .brand-title-row {

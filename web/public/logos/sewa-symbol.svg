@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="1200"
+   height="1200"
+   viewBox="0 0 1200 1200"
+   version="1.1"
+   id="svg2"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <defs
+     id="defs2" />
+  <title
+     id="title1">Project S.E.W.A.</title>
+  <g
+     transform="translate(122 82)"
+     id="g2">
+    <path
+       fill="#ef510b"
+       d="M8 420C-46 210 210 0 418 0H956L842 235H416C290 235 217 354 327 354C468 354 770 304 900 516C981 646 965 739 912 836C911 679 791 571 640 524C528 510 496 462 478 354C459 460 427 504 316 524C390 538 427 563 449 605C361 517 65 622 8 420Z"
+       id="path1" />
+    <path
+       fill="#101b32"
+       d="M8 420C65 622 361 517 449 605Q470 635 478 690C494 584 538 542 640 524C791 571 959 691 912 836C849 968 689 1036 540 1036H0L105 815H545C692 815 692 700 600 704C373 716 66 727 8 420Z"
+       id="path2" />
+  </g>
+</svg>

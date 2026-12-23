@@ -22,6 +22,7 @@ import { CustomizeDialog } from "./components/CustomizeDialog";
 import { GuideTour, WelcomeBanner } from "./components/GuideTour";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { PrivacyDialog } from "./components/PrivacyDialog";
+import { SewaShowcaseBadge } from "./components/SewaShowcaseBadge";
 import { TypewriterText } from "./components/TypewriterText";
 import { getFirebaseAuth } from "./firebase";
 import { PreferencesProvider, usePreferences } from "./preferences";
@@ -284,6 +285,7 @@ function AppShell() {
       <header className="site-header">
         <div className="header-inner">
           <div className="brand">
+            <SewaShowcaseBadge />
             <div className={`header-logo-slot ${introPhase !== "done" ? "pre-dock" : "docked"}`}>
               <BrandLogo size={38} />
             </div>
