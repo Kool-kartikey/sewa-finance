@@ -13,6 +13,7 @@ A CPU-first personal finance planning engine (India-first, multi-currency) that 
 
 - **Web App:** https://sewa-finance.web.app (Firebase Hosting)
 - **API Service:** https://sewa-finance.onrender.com (`/v1/health`)
+- **Portfolio & Case Study:** https://kartikey-sewa.web.app/ · [Project S.E.W.A.](https://kartikey-sewa.web.app/sewa) · [Interactive Demo](https://kartikey-sewa.web.app/demos?lab=finance)
 - **Research & Engineering Context:** Reproducible ML engineering portfolio and M.Sc. Informatics dissertation work at IIC, University of Delhi (subject to programme/supervisor approval).
 
 ---
